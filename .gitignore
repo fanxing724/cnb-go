@@ -1,0 +1,10 @@
+.webui/
+cnb2api/
+.Trash-0/
+*.log
+node_modules/
+.DS_Store
+.env
+__pycache__/
+*.pyc
+.codebuddy/skills/*.zip

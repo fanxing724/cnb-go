@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>cnb-go · 内网模型工作台</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar" aria-label="侧边导航">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">cg</div>
+        <div class="brand-text">
+          <div class="brand-name">cnb-go</div>
+          <div class="brand-sub">CNB 内网模型工作台</div>
+        </div>
+        <button class="icon-btn sidebar-close" id="sidebarClose" type="button" aria-label="关闭侧边栏">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+
+      <nav class="nav" aria-label="主导航">
+        <button class="nav-item active" id="navChat" type="button" data-view="chat">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.3 8.8 8.8 0 0 1-3.8-.9L3 20.5l1.7-5.2a8.2 8.2 0 0 1-1.2-4.3A8.4 8.4 0 0 1 12 2.7a8.4 8.4 0 0 1 9 8.8z"/></svg>
+          <span>对话</span>
+          <span class="nav-badge" id="navChatCount">0</span>
+        </button>
+        <button class="nav-item" id="navModels" type="button" data-view="models">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
+          <span>模型列表</span>
+          <span class="nav-badge" id="navModelCount">-</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-body">
+        <button class="new-chat" id="newChat" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          新建对话
+        </button>
+
+        <div class="search-box sidebar-search">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>
+          <input id="convSearch" type="search" placeholder="搜索历史对话…" autocomplete="off" aria-label="搜索历史对话">
+          <button class="search-clear" id="convSearchClear" type="button" hidden aria-label="清除搜索">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+
+        <div class="conv-list" id="convList" role="list" aria-label="历史对话"></div>
+      </div>
+
+      <div class="sidebar-foot">
+        <div class="foot-status">
+          <span class="dot" id="statusDot"></span>
+          <div class="foot-status-text">
+            <div id="statusText">正在检测服务…</div>
+            <div class="net-host">api.cnb.cool · 仅内网访问</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+    <div class="backdrop" id="backdrop"></div>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="打开侧边栏">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <div class="topbar-title">
+          <h1 id="viewTitle">新对话</h1>
+          <span class="topbar-sub" id="viewSubtitle">准备就绪</span>
+        </div>
+        <div class="topbar-actions">
+          <div class="status-pill" id="statusPill" title="WebUI 服务状态">
+            <span class="dot" id="statusPillDot"></span>
+            <span id="statusPillText">检测中</span>
+          </div>
+
+          <div class="model-switch-wrap">
+            <button class="model-chip" id="modelChip" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="modelSwitcher">
+              <span class="model-chip-icon" id="modelChipIcon">D</span>
+              <span class="model-chip-text">
+                <span class="model-chip-label">当前模型</span>
+                <span class="model-chip-name" id="modelChipName">…</span>
+              </span>
+              <svg class="chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+
+            <div class="model-switcher" id="modelSwitcher" hidden>
+              <div class="switcher-head">
+                <span>切换模型</span>
+                <button class="icon-btn tiny" id="switcherClose" type="button" aria-label="关闭模型切换">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
+              </div>
+              <div class="search-box switcher-search">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>
+                <input id="switcherSearch" type="search" placeholder="搜索模型或能力…" autocomplete="off" aria-label="搜索模型">
+              </div>
+              <div class="switcher-list" id="switcherList" role="listbox"></div>
+              <button class="switcher-all" id="switcherAll" type="button">
+                查看全部模型与能力详情
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <button class="icon-btn" id="clearBtn" type="button" title="清空当前对话" aria-label="清空当前对话">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M10 11v6M14 11v6"/></svg>
+          </button>
+          <button class="icon-btn" id="settingsBtn" type="button" title="参数与状态" aria-label="打开参数与状态面板">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.7 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.7h.08A1.7 1.7 0 0 0 10.1 3.14V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.3 9v.08a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="offline-banner" id="offlineBanner" hidden role="alert">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+        <span>无法连接 WebUI 服务，请检查工作区状态或网络。</span>
+        <button class="ghost-btn tiny" id="retryHealth" type="button">重新检测</button>
+      </div>
+
+      <section class="view chat-view" id="chatView" aria-label="对话">
+        <div class="chat-scroll" id="chatScroll" aria-live="polite">
+          <div class="welcome" id="welcome">
+            <div class="welcome-badge"><span class="dot ok"></span> CNB 内网模型 · 直连预览</div>
+            <h2>你好，我是 <span class="grad">cnb-go</span> 工作台</h2>
+            <p class="welcome-sub">直接调用 CNB 工作区内网模型，支持流式输出与思考过程展示。所有模型请求仅发往 <code>api.cnb.cool</code>，不会访问外网。</p>
+            <div class="welcome-stats">
+              <span class="welcome-stat"><span class="stat-key">当前模型</span><strong id="welcomeCurrentModel">-</strong></span>
+              <span class="welcome-stat"><span class="stat-key">可用模型</span><strong id="welcomeModelCount">-</strong></span>
+              <span class="welcome-stat"><span class="stat-key">服务状态</span><strong id="welcomeStatus">检测中</strong></span>
+            </div>
+            <div class="prompt-grid">
+              <button class="prompt-card" type="button" data-prompt="用三句话介绍一下 CNB 云原生工作区能做什么。">
+                <span class="prompt-title">认识 CNB 工作区</span>
+                <span class="prompt-text">用三句话介绍一下 CNB 云原生工作区能做什么。</span>
+              </button>
+              <button class="prompt-card" type="button" data-prompt="写一个 Go 并发限流器的示例代码，并解释核心思路。">
+                <span class="prompt-title">写一段 Go 代码</span>
+                <span class="prompt-text">写一个 Go 并发限流器的示例代码，并解释核心思路。</span>
+              </button>
+              <button class="prompt-card" type="button" data-prompt="解释一下 SSE 和 WebSocket 的区别，以及各自适合什么场景。">
+                <span class="prompt-title">技术概念对比</span>
+                <span class="prompt-text">解释一下 SSE 和 WebSocket 的区别，以及各自适合什么场景。</span>
+              </button>
+              <button class="prompt-card" type="button" data-prompt="帮我设计一份接口测试用例清单，覆盖鉴权、限流和异常处理。">
+                <span class="prompt-title">设计测试清单</span>
+                <span class="prompt-text">帮我设计一份接口测试用例清单，覆盖鉴权、限流和异常处理。</span>
+              </button>
+            </div>
+            <button class="welcome-link" id="welcomeModelLink" type="button">
+              浏览模型列表与能力详情
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </button>
+          </div>
+          <div class="messages" id="messages"></div>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="composer" id="composer">
+            <textarea id="input" rows="1" placeholder="给 cnb-go 发消息…（Enter 发送，Shift+Enter 换行）" autocomplete="off"></textarea>
+            <div class="composer-bar">
+              <div class="composer-hint" id="composerModelHint">流式输出 · 思考过程可见</div>
+              <div class="composer-buttons">
+                <button class="send-btn" id="sendBtn" type="button">
+                  <span>发送</span>
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-8-6 8 6 8z"/></svg>
+                </button>
+                <button class="stop-btn" id="stopBtn" type="button" hidden>
+                  <span class="stop-square"></span> 停止
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="composer-note">仅调用 CNB 内网模型 · 不访问外网 · 内容由 AI 生成，请自行核验</div>
+        </div>
+      </section>
+
+      <section class="view models-view" id="modelsView" hidden aria-label="模型列表">
+        <div class="page-scroll">
+          <div class="page-head">
+            <div>
+              <h2>模型列表</h2>
+              <p>以下模型由 CNB 内网模型服务提供。选择模型后即可在当前对话或新对话中使用。</p>
+            </div>
+            <button class="ghost-btn" id="refreshModels" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg>
+              刷新列表
+            </button>
+          </div>
+
+          <div class="stat-grid" id="modelStats">
+            <div class="stat-card">
+              <span class="stat-label">目录模型</span>
+              <strong id="statAvailable">-</strong>
+              <span class="stat-sub" id="statAvailableSub">来自 CNB 内网</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">探测结果</span>
+              <strong id="statProbe">-</strong>
+              <span class="stat-sub" id="statProbeSub">尚未探测</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">当前使用</span>
+              <strong id="statCurrent">-</strong>
+              <span class="stat-sub" id="statCurrentSub">未选择</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">服务状态</span>
+              <strong id="statHealth">检测中</strong>
+              <span class="stat-sub" id="statHealthSub">正在检查连接</span>
+            </div>
+          </div>
+
+          <section class="probe-panel" id="probePanel" aria-label="模型探测">
+            <div class="probe-panel-main">
+              <div class="probe-title-row">
+                <span class="probe-title">模型探测</span>
+                <span class="probe-status" id="probeStatusText">尚未探测</span>
+              </div>
+              <p class="probe-desc">向每个模型发送一次最小请求（最多 16 tokens），收到首个 token 后立即中断，用于确认可用性、响应耗时与上游实际路由模型。探测会消耗少量 CNB 额度。</p>
+              <div class="probe-progress" aria-hidden="true"><div class="probe-progress-bar" id="probeProgressBar"></div></div>
+              <div class="probe-meta" id="probeMeta">未探测 · 可用 0 · 不可用 0 · 未探测 0</div>
+            </div>
+            <div class="probe-panel-actions">
+              <button class="primary-btn" id="probeAll" type="button">探测全部模型</button>
+              <button class="ghost-btn" id="probeStop" type="button" hidden>停止探测</button>
+            </div>
+          </section>
+
+          <div class="models-toolbar">
+            <div class="search-box models-search">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg>
+              <input id="modelSearch" type="search" placeholder="搜索模型名称、ID 或能力标签…" autocomplete="off" aria-label="搜索模型">
+              <button class="search-clear" id="modelSearchClear" type="button" hidden aria-label="清除模型搜索">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              </button>
+            </div>
+            <div class="filter-bar">
+              <div class="segmented" id="statusFilter" role="group" aria-label="按探测状态筛选"></div>
+              <div class="filter-chips" id="filterChips" role="group" aria-label="按能力筛选模型"></div>
+            </div>
+          </div>
+
+          <div class="models-grid" id="modelsGrid" aria-live="polite"></div>
+
+          <div class="state-panel" id="modelsError" hidden>
+            <div class="state-icon error">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+            </div>
+            <h3>模型列表加载失败</h3>
+            <p id="modelsErrorText">请检查网络或稍后重试。</p>
+            <button class="primary-btn" id="modelsRetry" type="button">重新加载</button>
+          </div>
+
+          <div class="state-panel" id="modelsEmpty" hidden>
+            <div class="state-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2M8 11h6"/></svg>
+            </div>
+            <h3>没有找到匹配的模型</h3>
+            <p>尝试更换关键词，或清除当前筛选条件。</p>
+            <button class="ghost-btn" id="modelsClearFilters" type="button">清除筛选</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div class="drawer-backdrop" id="drawerBackdrop"></div>
+    <aside class="config-drawer" id="configDrawer" aria-label="参数与状态面板" aria-hidden="true">
+      <div class="drawer-head">
+        <div>
+          <h3>参数与状态</h3>
+          <p>调整对话行为并查看服务连接情况</p>
+        </div>
+        <button class="icon-btn" id="drawerClose" type="button" aria-label="关闭参数面板">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="drawer-body">
+        <section class="drawer-section">
+          <div class="section-title">当前模型</div>
+          <div class="drawer-model-card" id="drawerModelCard"></div>
+        </section>
+
+        <section class="drawer-section">
+          <div class="section-title">生成参数</div>
+          <label class="field">
+            <span class="field-label">系统提示词</span>
+            <textarea id="systemPrompt" rows="4" placeholder="可选：设定助手的角色与回答风格"></textarea>
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span class="field-label">最大输出 tokens</span>
+              <select id="maxTokens">
+                <option value="1024">1024</option>
+                <option value="2048">2048</option>
+                <option value="4096">4096（推荐）</option>
+                <option value="8192">8192</option>
+                <option value="16384">16384</option>
+                <option value="32768">32768</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">温度 <em id="tempValue">0.7</em></span>
+              <input id="temperature" type="range" min="0" max="1.5" step="0.1" value="0.7">
+            </label>
+          </div>
+        </section>
+
+        <section class="drawer-section">
+          <div class="section-title">访问控制</div>
+          <label class="field" id="keyField">
+            <span class="field-label">访问密钥 <small>（服务端启用 WEBUI_KEY 时填写）</small></span>
+            <input id="accessKey" type="password" placeholder="可选" autocomplete="off">
+          </label>
+        </section>
+
+        <section class="drawer-section">
+          <div class="section-title">服务状态</div>
+          <dl class="kv-list">
+            <div><dt>模型端点</dt><dd>api.cnb.cool</dd></div>
+            <div><dt>网络环境</dt><dd>CNB 内网</dd></div>
+            <div><dt>连接状态</dt><dd id="drawerHealth">检测中</dd></div>
+            <div><dt>最近检测</dt><dd id="drawerChecked">-</dd></div>
+            <div><dt>模型数量</dt><dd id="drawerModelCount">-</dd></div>
+            <div><dt>累计调用</dt><dd id="drawerRequests">0 次</dd></div>
+          </dl>
+        </section>
+      </div>
+      <div class="drawer-foot">
+        <button class="ghost-btn" id="settingsReset" type="button">恢复默认</button>
+        <button class="primary-btn" id="settingsSave" type="button">保存设置</button>
+      </div>
+    </aside>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

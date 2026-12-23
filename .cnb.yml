@@ -1,0 +1,18 @@
+# cnb-go workspace pipeline config.
+# Starts the WebUI preview server inside the CNB cloud workspace.
+$:
+  vscode:
+    - docker:
+        image: cnbcool/default-dev-env:latest
+      runner:
+        cpus: 2
+      services:
+        - name: vscode
+          options:
+            keepAliveTimeout: 18h
+        - docker
+      stages:
+        - name: start-webui
+          script: |
+            set -euo pipefail
+            bash "$(pwd)/webui/start.sh"

@@ -1,0 +1,124 @@
+# cnb-go
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+[![CNB](https://img.shields.io/badge/Platform-CNB%20%E4%BA%91%E5%8E%9F%E7%94%9F%E5%B7%A5%E4%BD%9C%E5%8C%BA-4cc9f0)](https://cnb.cool)
+[![Runtime: Node.js](https://img.shields.io/badge/Runtime-Node.js%2022%2B-339933)](https://nodejs.org/)
+
+> **CNB 云原生工作区内网模型网关项目**：把只能在 CNB 工作区内网访问的官方 AI 端点，转换为易于接入和测试的兼容 API，并提供产品级 WebUI 预览台、内网测试方案与 AI 上手 Skill。
+
+**仓库地址**：https://cnb.cool/rice-King/cnb-go
+
+---
+
+## 项目背景
+
+CNB 为每个认证组织提供免费 AI Credits，但官方模型端点 `https://api.cnb.cool/<org>/<repo>/-/ai/chat/completions` **仅在工作区内网可达**，且依赖平台临时签发的流水线 `CNB_TOKEN`；工作区还可能被平台回收、子域名每次重启都会变化。
+
+`cnb-go` 的目标是在工作区内部署一个稳定、零外部依赖的网关，让任意 OpenAI 兼容客户端都能调用 CNB 内网模型，同时严格保证：
+
+- 仅访问 CNB 内网端点 `api.cnb.cool`，**不代理、不转发、不访问任何外网**；
+- 不保存长期 Token，不写出明文凭据，不逆向非官方接口、不规避平台配额；
+- 全程可测试、可审计、可回滚。
+
+---
+
+## 当前仓库内容
+
+| 路径 | 说明 |
+|---|---|
+| `webui/` | **WebUI 预览台**（零依赖 Node.js 22+ 实现）：零外链资源、模型管理、流式对话、模型探测与状态监控 |
+| `.cnb.yml` | CNB 工作区启动配置，打开工作区自动拉起 WebUI 服务 |
+| `docs/intranet-test-plan.md` | **完整内网测试方案**：目标与范围、额度与配额、合规约束、环境隔离、用例、执行与回滚、监控审计、测试报告 |
+| `.codebuddy/skills/cnb-go/` | **AI Skill**：让 AI 快速理解项目原理、部署服务、在本地接入 CNB 模型做测试（含零依赖测试脚本 `scripts/cnb_client.py`） |
+| `LICENSE` | MIT 开源协议 |
+
+> 说明：Go 版核心网关尚未实现；当前可运行的是 WebUI 预览层（Node.js 内置模块），后续 Go 实现可直接复用 `webui/public/` 前端资源，接口契约见内网测试方案与 Skill 参考文档。
+
+---
+
+## 快速开始（CNB 工作区）
+
+在 CNB 云工作区中，平台自动注入 `CNB_TOKEN`、`CNB_REPO_SLUG` 等变量，无需手动配置密钥。
+
+### 1. 启动 WebUI 预览台
+
+```bash
+bash webui/start.sh      # 启动并做健康检查
+curl -s http://127.0.0.1:8080/health
+bash webui/stop.sh       # 停止服务
+```
+
+启动脚本会输出预览地址：`https://<workspace-subdomain>-8080.cnb.run/`（由 CNB 工作区端口代理提供，不自建公网隧道）。日志与 PID 位于 `/workspace/.webui/`（已忽略）。
+
+### 2. 本地接入 CNB 模型做测试
+
+```bash
+# 环境检查（仅显示 Token 是否存在，不打印明文）
+python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py check-env
+
+# 探测模型可用性（每模型一次最小请求，首 token 后立即中断）
+python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py probe --models hy4-flash
+
+# 最小对话测试
+python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py chat \
+  --model hy4-flash --prompt "只回复：OK" --max-tokens 1024
+```
+
+也可直接用 curl：
+
+```bash
+curl -sS -N --max-time 30 -X POST \
+  "https://api.cnb.cool/${CNB_REPO_SLUG}/-/ai/chat/completions" \
+  -H "Authorization: Bearer ${CNB_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"hy4-flash","messages":[{"role":"user","content":"只回复：OK"}],"stream":true,"max_tokens":1024}'
+```
+
+---
+
+## WebUI 能力
+
+- **模型列表与管理**：展示模型名称、ID、提供方、描述、能力标签、调用协议、探测状态、最近响应与上游实际路由模型；支持关键词搜索、能力/状态筛选、空状态与加载骨架屏。
+- **模型探测**：`POST /api/models/probe` 对每个模型发送一次最小请求（`max_tokens=16`，首 token 后立即中断），返回可用性、HTTP 状态、耗时与上游实际路由模型；支持全部探测、单模型探测与停止探测，带速率限制与额度提示。
+- **对话体验**：流式输出、思考过程折叠展示、Markdown/代码块、停止生成、重试/重新生成、多会话本地保存、参数配置抽屉。
+- **布局与适配**：左侧导航与历史对话搜索、顶部状态与模型切换、主内容区、右侧参数抽屉，兼容桌面端与移动端。
+- **内网与合规**：仅允许访问 `api.cnb.cool`；严格 CSP、无外链资源；服务端注入 Token，不下发浏览器、不写日志；结构化脱敏日志。
+
+### 环境变量
+
+| 变量 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `CNB_TOKEN` | 是 | 平台注入 | CNB 工作区临时凭证（不打印、不落盘） |
+| `CNB_REPO_SLUG` | 是 | 平台注入 | 仓库 `org/repo` |
+| `WEBUI_PORT` | 否 | `8080` | 监听端口 |
+| `WEBUI_HOST` | 否 | `0.0.0.0` | 监听地址（CNB 端口代理需要） |
+| `WEBUI_KEY` | 否 | 空 | 可选访问密钥，设置后聊天接口需携带 `X-WebUI-Key` |
+| `WEBUI_MODELS` | 否 | `deepseek-v4.1-flash,glm-5.3-flash,kimi-k3,hy4-flash` | 可选模型列表（无自定义目录时生效） |
+| `WEBUI_MODEL_CATALOG` | 否 | 内置目录 | JSON 数组，自定义模型元数据（`id/name/description/capabilities/recommended/badge` 等） |
+| `WEBUI_MODEL` | 否 | `deepseek-v4.1-flash` | 默认模型 |
+| `WEBUI_DEFAULT_MAX_TOKENS` | 否 | `4096` | 默认最大输出 tokens |
+
+---
+
+## 文档与 Skill
+
+- **内网测试方案**：[`docs/intranet-test-plan.md`](./docs/intranet-test-plan.md)
+- **AI Skill**：[`.codebuddy/skills/cnb-go/SKILL.md`](./.codebuddy/skills/cnb-go/SKILL.md)
+  - 协议参考：[`references/api-protocol.md`](./.codebuddy/skills/cnb-go/references/api-protocol.md)
+  - 部署参考：[`references/deployment.md`](./.codebuddy/skills/cnb-go/references/deployment.md)
+  - 内网测试参考：[`references/intranet-testing.md`](./.codebuddy/skills/cnb-go/references/intranet-testing.md)
+  - 零依赖测试脚本：[`scripts/cnb_client.py`](./.codebuddy/skills/cnb-go/scripts/cnb_client.py)
+
+---
+
+## 合规与安全
+
+- 仅使用 CNB 官方公开文档化的工作区 AI 端点与平台签发的流水线 `CNB_TOKEN`；
+- 严禁代理/转发到外网、逆向网页接口、匿名抓取、多账号轮换规避配额、压力测试；
+- 测试数据仅使用合成短文本，不上传真实业务或个人数据；
+- 任何 Token、密钥均不入库、不打印、不写入日志与报告；
+- 遵循 CNB 平台服务条款与 AI 使用规范，遵守下方开源协议。
+
+## 开源协议
+
+本项目采用 [MIT License](./LICENSE) 开源。
