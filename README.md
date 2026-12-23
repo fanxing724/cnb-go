@@ -102,8 +102,9 @@ curl -sS -N --max-time 30 -X POST \
 
 ## 文档与 Skill
 
+- **单文件 AI Skill（推荐直接获取）**：[`cnb-go.md`](./cnb-go.md) —— 自包含单文件，含项目原理、部署流程、本地接入 CNB 模型测试、协议/合规参考与完整零依赖测试脚本，可直接下载或喂给 AI。
 - **内网测试方案**：[`docs/intranet-test-plan.md`](./docs/intranet-test-plan.md)
-- **AI Skill**：[`.codebuddy/skills/cnb-go/SKILL.md`](./.codebuddy/skills/cnb-go/SKILL.md)
+- **标准 Skill 目录**：[`.codebuddy/skills/cnb-go/SKILL.md`](./.codebuddy/skills/cnb-go/SKILL.md)（供 CodeBuddy 自动加载，含拆分的 `references/` 与可执行 `scripts/cnb_client.py`）
   - 协议参考：[`references/api-protocol.md`](./.codebuddy/skills/cnb-go/references/api-protocol.md)
   - 部署参考：[`references/deployment.md`](./.codebuddy/skills/cnb-go/references/deployment.md)
   - 内网测试参考：[`references/intranet-testing.md`](./.codebuddy/skills/cnb-go/references/intranet-testing.md)
