@@ -53,6 +53,8 @@
 6. **许可证合规**：如参考 `cnb2api`（MIT）等开源实现，保留版权与许可证声明，不复制不明许可证代码。
 7. **行为可追溯**：测试执行人、流水线 ID、时间、命令、结果均记录在审计日志与报告中，保证事后可复盘。
 
+> 模型目录说明：WebUI 预览台 `WEBUI_MODEL_SOURCE=hybrid`（默认）/`config` 会读取同域内部接口 `/-/ai-ide/v3/config` 获取模型目录与元数据（需匹配 CodeBuddy CLI UA，非聊天流量）；若按本方案“仅使用官方文档化接口”的红线执行测试，必须设置 `WEBUI_MODEL_SOURCE=static`。无论哪种模式，聊天与探测流量始终只走 `/-/ai/chat/completions`。
+
 ---
 
 ## 3. CNB 额度使用与配额管理策略
@@ -198,7 +200,8 @@ CNB 工作区/测试流水线（隔离工作目录，专用 UID）
 | AUTH-01 | 鉴权 | 无 Authorization、错误 `PROXY_KEY`、格式错误 | 401/403，响应不回显密钥；比较采用常量时间 | 0 |
 | AUTH-02 | 请求体校验 | 非 JSON、`null`、数组、超大请求体 | 400/413 且连接正常关闭；不泄露内部异常栈 | 0 |
 | HEALTH-01 | 健康检查 | `GET /healthz` | 200，包含版本与就绪状态；不探测外网 | 0 |
-| MODEL-01 | 模型列表 | `GET /v1/models` | 返回配置白名单模型，不发起外网请求 | 0 |
+| MODEL-01 | 模型列表 | `GET /v1/models` | `static` 模式返回配置白名单模型且不请求 `v3/config`；`hybrid`/`config` 模式实时目录校验 `code` 与 `models` 数组并正确映射字段，失败按模式回退或返回 502 | 0 |
+| MODEL-02 | 实时模型目录与回退 | Mock `v3/config` 成功/失败/超时；分别设置 `WEBUI_MODEL_SOURCE=hybrid`、`config`、`static`，并调用 `/api/models?refresh=1` | 成功时返回实时模型与元数据；`hybrid` 失败保留快照或回退静态目录；`config` 无快照返回 502；`static` 不发起该请求；日志无 Token | 0 |
 | OAI-01 | OpenAI 非流式 | 本地 Mock + 真实端点各 1 次最小请求 | 200，结构符合 OpenAI schema，含 `usage`；内容非空 | 真实 1 次 |
 | OAI-02 | OpenAI 流式 | `stream=true` | SSE 分片有序、以 `[DONE]` 结束、末包含 usage；无重复/截断 | 真实 1 次 |
 | ANT-01 | Anthropic 非流式 | `/v1/messages` 最小请求（Mock + 真实） | 结构符合 Messages schema，`stop_reason` 正确 | 真实 1 次 |

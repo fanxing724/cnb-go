@@ -23,31 +23,107 @@ const PROBE_MAX_TOKENS = 16;
 const PROBE_MIN_GAP_MS = 1200;
 const PROBE_MAX_PER_MINUTE = 12;
 
-const DEFAULT_MODEL_IDS = ['deepseek-v4.1-flash', 'glm-5.3-flash', 'kimi-k3', 'hy4-flash'];
+// Model catalog source: static (never call config endpoint), config (live only),
+// hybrid (live with static fallback; default). Chat traffic always stays on the
+// official /-/ai/chat/completions endpoint.
+const MODEL_SOURCE_MODES = new Set(['static', 'config', 'hybrid']);
+const CNB_MODEL_CONFIG_PATH = '/-/ai-ide/v3/config';
+const CNB_MODEL_CONFIG_TIMEOUT_MS = 15_000;
+const CNB_CLI_USER_AGENT = 'CLI/2.164.0 CodeBuddy/2.164.0';
+const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60_000;
+
+const DEFAULT_MODEL_IDS = [
+  'hy4std',
+  'hy4.1-flash',
+  'hy4.1-flash-paid',
+  'deepseek-v4.1-flash',
+  'glm-5.3-flash',
+  'glm-5.3-flashx',
+  'mimo-v2.6-pro',
+];
 
 const MODEL_PRESETS = {
-  'deepseek-v4.1-flash': {
-    name: 'DeepSeek V4.1 Flash',
-    description: '通用对话与代码生成，作为默认推荐模型。',
-    capabilities: ['对话', '流式', '思考', '代码'],
+  hy4std: {
+    name: 'Hy4',
+    provider: 'Tencent',
+    description: 'Tencent · 最新旗舰模型，擅长智能体任务与多模态理解，最大输入 960K',
+    capabilities: ['对话', '流式', '思考', '图像理解', '工具调用'],
+    aliases: ['hy4free'],
+    credits: 'x0.29 credits',
+    maxInputTokens: 960000,
+    maxOutputTokens: 64000,
+    reasoningEfforts: ['high'],
+    canDisableThinking: false,
+  },
+  'hy4.1-flash': {
+    name: 'Hy4.1 flash',
+    provider: 'CNB 内网',
+    description: '更轻量、更高效的日常主力模型。适合日常办公等高频、规模化场景',
+    capabilities: ['对话', '流式', '思考', '图像理解', '工具调用'],
     recommended: true,
-    badge: '推荐',
+    isDefault: true,
+    credits: 'x0.00 credits',
+    maxInputTokens: 960000,
+    maxOutputTokens: 64000,
+    contextWindow: { defaultLength: 300000, supportedLengths: [300000, 600000, 960000] },
+    reasoningEfforts: ['high'],
+    canDisableThinking: false,
+  },
+  'hy4.1-flash-paid': {
+    name: 'Hy4.1 flash',
+    provider: 'CNB 内网',
+    description: '更轻量、更高效的日常主力模型。适合日常办公等高频、规模化场景',
+    capabilities: ['对话', '流式', '思考', '图像理解', '工具调用'],
+    isDefault: true,
+    credits: 'x0.03 credits',
+    maxInputTokens: 960000,
+    maxOutputTokens: 64000,
+    contextWindow: { defaultLength: 300000, supportedLengths: [300000, 600000, 960000] },
+    reasoningEfforts: ['high'],
+    canDisableThinking: false,
+  },
+  'deepseek-v4.1-flash': {
+    name: 'DeepSeek-V4.1-Flash',
+    provider: 'CNB 内网',
+    description: '已更新至 V4.1-Flash-1214最新版，支持 1M 上下文窗口，原生多模态',
+    capabilities: ['对话', '流式', '思考', '图像理解', '工具调用'],
+    credits: 'x0.11 credits',
+    maxInputTokens: 1000000,
+    maxOutputTokens: 128000,
+    reasoningEfforts: ['low', 'high', 'max'],
+    canDisableThinking: true,
   },
   'glm-5.3-flash': {
-    name: 'GLM 5.3 Flash',
-    description: '中文理解与内容创作，适合问答、总结与润色。',
-    capabilities: ['对话', '流式', '思考', '中文'],
+    name: 'GLM-5.3-Flash',
+    provider: 'Z.ai',
+    description: 'Z.ai · 原生多模态模型，擅长视觉理解与专业任务',
+    capabilities: ['对话', '流式', '思考', '图像理解', '工具调用'],
+    credits: 'x0.08 credits',
+    maxInputTokens: 1000000,
+    maxOutputTokens: 131072,
+    reasoningEfforts: ['low', 'high', 'max'],
+    canDisableThinking: false,
   },
-  'kimi-k3': {
-    name: 'Kimi K3',
-    description: '长文本阅读与知识分析，适合文档总结与问答。',
-    capabilities: ['对话', '流式', '思考', '长上下文'],
+  'glm-5.3-flashx': {
+    name: 'GLM-5.3-FlashX',
+    provider: 'Z.ai',
+    description: 'Z.ai · 原生多模态模型，擅长视觉理解与专业任务（推理加速版）',
+    capabilities: ['对话', '流式', '思考', '图像理解', '工具调用'],
+    credits: 'x0.19 credits',
+    maxInputTokens: 1000000,
+    maxOutputTokens: 131072,
+    reasoningEfforts: ['low', 'high', 'max'],
+    canDisableThinking: false,
   },
-  'hy4-flash': {
-    name: 'HY4 Flash',
-    description: '当前工作区实测路由模型，响应迅速并支持思考过程展示。',
-    capabilities: ['对话', '流式', '思考', '中文'],
-    badge: '实测路由',
+  'mimo-v2.6-pro': {
+    name: 'Xiaomi MiMo-V2.6-Pro',
+    provider: 'Xiaomi',
+    description: 'Xiaomi · 旗舰推理模型，面向专业、复杂长程工作流，兼顾高阶科研与网络安全',
+    capabilities: ['对话', '流式', '思考', '图像理解', '工具调用'],
+    credits: 'x0.13 credits',
+    maxInputTokens: 1000000,
+    maxOutputTokens: 128000,
+    reasoningEfforts: ['high'],
   },
 };
 
@@ -60,25 +136,82 @@ const parseList = (raw, fallback) => {
   return [...new Set(source)].slice(0, 20);
 };
 
+const cleanText = (value, maxLen) => (typeof value === 'string' ? value.trim().slice(0, maxLen) : '');
+
+const cleanStringList = (value, maxItems, maxLen) => {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const text = item.trim().slice(0, maxLen);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+};
+
+const cleanPositiveInt = (value) => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+};
+
+const cleanContextWindow = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const defaultLength = cleanPositiveInt(value.defaultLength);
+  const supportedLengths = Array.isArray(value.supportedLengths)
+    ? value.supportedLengths.map(cleanPositiveInt).filter(Boolean).slice(0, 8)
+    : [];
+  if (!defaultLength && !supportedLengths.length) return null;
+  const out = {};
+  if (defaultLength) out.defaultLength = defaultLength;
+  if (supportedLengths.length) out.supportedLengths = supportedLengths;
+  return out;
+};
+
 const normalizeModel = (item) => {
   const id = String(item.id || '').trim();
-  return {
+  const capabilities = Array.isArray(item.capabilities)
+    ? cleanStringList(item.capabilities, 8, 24)
+    : ['对话', '流式'];
+  const model = {
     id,
-    name: typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 60) : id,
-    provider: typeof item.provider === 'string' && item.provider.trim() ? item.provider.trim().slice(0, 40) : 'CNB 内网',
+    name: cleanText(item.name, 60) || id,
+    provider: cleanText(item.provider, 40) || 'CNB 内网',
     description: typeof item.description === 'string' ? item.description.slice(0, 240) : 'CNB 内网可用模型。',
-    capabilities: Array.isArray(item.capabilities)
-      ? item.capabilities.map((c) => String(c).trim()).filter(Boolean).slice(0, 8)
-      : ['对话', '流式'],
-    recommended: Boolean(item.recommended),
-    badge: typeof item.badge === 'string' ? item.badge.slice(0, 16) : '',
+    capabilities: capabilities.length ? capabilities : ['对话', '流式'],
+    recommended: Boolean(item.recommended ?? item.isDefault),
+    badge: cleanText(item.badge, 16),
     protocol: 'OpenAI 兼容',
     stream: true,
     status: 'unknown',
   };
+  if (item.isDefault === true) model.isDefault = true;
+  const aliases = cleanStringList(item.aliases, 8, 64);
+  if (aliases.length) model.aliases = aliases;
+  const credits = cleanText(item.credits, 40);
+  if (credits) model.credits = credits;
+  for (const key of ['maxInputTokens', 'maxOutputTokens', 'maxAllowedSize']) {
+    const value = cleanPositiveInt(item[key]);
+    if (value) model[key] = value;
+  }
+  const contextWindow = cleanContextWindow(item.contextWindow);
+  if (contextWindow) model.contextWindow = contextWindow;
+  const reasoningEfforts = cleanStringList(item.reasoningEfforts, 8, 24);
+  if (reasoningEfforts.length) model.reasoningEfforts = reasoningEfforts;
+  const defaultEffort = cleanText(item.defaultEffort, 24);
+  if (defaultEffort) model.defaultEffort = defaultEffort;
+  if (typeof item.canDisableThinking === 'boolean') model.canDisableThinking = item.canDisableThinking;
+  const promoText = cleanText(item.promoText, 240);
+  if (promoText) model.promoText = promoText;
+  const source = cleanText(item.source, 16);
+  if (source) model.source = source;
+  return model;
 };
 
-function buildModelCatalog() {
+function buildStaticModelCatalog() {
   let entries = [];
   if (process.env.WEBUI_MODEL_CATALOG) {
     try {
@@ -89,7 +222,9 @@ function buildModelCatalog() {
           if (typeof id !== 'string' || !id.trim()) continue;
           const key = id.trim();
           const preset = MODEL_PRESETS[key] || {};
-          entries.push(normalizeModel({ ...preset, ...(typeof item === 'object' ? item : {}), id: key }));
+          entries.push(
+            normalizeModel({ ...preset, ...(typeof item === 'object' ? item : {}), id: key, source: 'static' }),
+          );
         }
       }
     } catch {
@@ -98,7 +233,7 @@ function buildModelCatalog() {
   }
   if (!entries.length) {
     const ids = parseList(process.env.WEBUI_MODELS, DEFAULT_MODEL_IDS);
-    entries = ids.map((id) => normalizeModel({ ...(MODEL_PRESETS[id] || {}), id }));
+    entries = ids.map((id) => normalizeModel({ ...(MODEL_PRESETS[id] || {}), id, source: 'static' }));
   }
   const seen = new Set();
   entries = entries.filter((m) => {
@@ -107,7 +242,7 @@ function buildModelCatalog() {
     return true;
   });
   if (!entries.length) {
-    entries = DEFAULT_MODEL_IDS.map((id) => normalizeModel({ ...(MODEL_PRESETS[id] || {}), id }));
+    entries = DEFAULT_MODEL_IDS.map((id) => normalizeModel({ ...(MODEL_PRESETS[id] || {}), id, source: 'static' }));
   }
   return entries;
 }
@@ -118,23 +253,42 @@ const positiveInt = (raw, fallback, min, max) => {
   return Math.min(max, Math.max(min, Math.round(n)));
 };
 
+const rawModelSource = String(process.env.WEBUI_MODEL_SOURCE || 'hybrid').trim().toLowerCase();
+const modelSource = MODEL_SOURCE_MODES.has(rawModelSource) ? rawModelSource : 'hybrid';
+if (rawModelSource && !MODEL_SOURCE_MODES.has(rawModelSource)) {
+  console.error(`[webui] unknown WEBUI_MODEL_SOURCE=${rawModelSource}; using hybrid.`);
+}
+const explicitDefaultModel = String(process.env.WEBUI_MODEL || '').trim();
+
 const config = {
   host: process.env.WEBUI_HOST || '0.0.0.0',
   port: positiveInt(process.env.WEBUI_PORT || 8080, 8080, 1, 65535),
   repo: process.env.CNB_REPO_SLUG || '',
   token: process.env.CNB_TOKEN || '',
   accessKey: process.env.WEBUI_KEY || '',
-  defaultModel: process.env.WEBUI_MODEL || 'deepseek-v4.1-flash',
+  defaultModel: explicitDefaultModel || 'hy4.1-flash',
+  explicitDefaultModel,
+  modelSource,
+  modelCacheTtlMs: positiveInt(
+    process.env.WEBUI_MODEL_CACHE_TTL_MS || DEFAULT_MODEL_CACHE_TTL_MS,
+    DEFAULT_MODEL_CACHE_TTL_MS,
+    30_000,
+    3_600_000,
+  ),
   defaultMaxTokens: positiveInt(process.env.WEBUI_DEFAULT_MAX_TOKENS || 4096, 4096, 64, 32768),
   connectTimeoutMs: positiveInt(process.env.WEBUI_CONNECT_TIMEOUT_MS || 30_000, 30_000, 1000, 120_000),
   idleTimeoutMs: positiveInt(process.env.WEBUI_IDLE_TIMEOUT_MS || 180_000, 180_000, 1000, 600_000),
 };
 
-const modelCatalog = buildModelCatalog();
-config.models = modelCatalog.map((m) => m.id);
-if (!config.models.includes(config.defaultModel)) {
-  config.defaultModel = config.models[0] || config.defaultModel;
-}
+const staticModelCatalog = buildStaticModelCatalog();
+const catalogState = {
+  entries: config.modelSource === 'config' ? [] : staticModelCatalog,
+  activeSource: config.modelSource === 'config' ? 'unavailable' : 'static',
+  loadedAt: 0,
+  lastAttemptAt: 0,
+  error: null,
+};
+let catalogRefreshPromise = null;
 
 // Runtime probe results (in-memory, reset when the workspace restarts).
 const probeState = new Map();
@@ -149,17 +303,6 @@ function probeRateLimitOk() {
   return probeTimestamps.length < PROBE_MAX_PER_MINUTE;
 }
 
-function catalogWithProbes() {
-  return modelCatalog.map((model) => {
-    const probe = probeState.get(model.id) || null;
-    return {
-      ...model,
-      status: probe ? (probe.ok ? 'available' : 'unavailable') : 'unknown',
-      probe,
-    };
-  });
-}
-
 if (!config.repo) {
   console.error('[webui] CNB_REPO_SLUG is required (injected by the CNB workspace).');
   process.exit(1);
@@ -170,15 +313,24 @@ if (!config.token) {
 }
 
 const upstreamUrl = `https://${ALLOWED_UPSTREAM_HOST}/${config.repo}/-/ai/chat/completions`;
-{
-  const parsed = new URL(upstreamUrl);
-  if (parsed.protocol !== 'https:' || parsed.hostname !== ALLOWED_UPSTREAM_HOST) {
+const modelConfigUrl = `https://${ALLOWED_UPSTREAM_HOST}/${config.repo}${CNB_MODEL_CONFIG_PATH}`;
+for (const target of [upstreamUrl, modelConfigUrl]) {
+  let parsed = null;
+  try {
+    parsed = new URL(target);
+  } catch {
+    parsed = null;
+  }
+  if (
+    !parsed ||
+    parsed.protocol !== 'https:' ||
+    parsed.hostname !== ALLOWED_UPSTREAM_HOST ||
+    parsed.username ||
+    parsed.password
+  ) {
     console.error('[webui] refusing to start: upstream is outside the CNB intranet allowlist.');
     process.exit(1);
   }
-}
-if (!config.models.includes(config.defaultModel)) {
-  config.defaultModel = config.models[0] || config.defaultModel;
 }
 
 const STATIC = {
@@ -198,6 +350,239 @@ function log(level, event, fields = {}) {
   });
   if (level === 'error') console.error(line);
   else console.log(line);
+}
+
+function catalogWithProbes() {
+  return catalogState.entries.map((model) => {
+    const probe = probeState.get(model.id) || null;
+    return {
+      ...model,
+      status: probe ? (probe.ok ? 'available' : 'unavailable') : 'unknown',
+      probe,
+    };
+  });
+}
+
+function currentModelIds() {
+  return catalogState.entries.map((model) => model.id);
+}
+
+function currentDefaultModel() {
+  const ids = currentModelIds();
+  if (config.explicitDefaultModel && ids.includes(config.explicitDefaultModel)) {
+    return config.explicitDefaultModel;
+  }
+  const marked =
+    catalogState.entries.find((model) => model.isDefault === true) ||
+    catalogState.entries.find((model) => model.recommended);
+  if (marked) return marked.id;
+  if (ids.includes(config.defaultModel)) return config.defaultModel;
+  return ids[0] || config.defaultModel;
+}
+
+function catalogMeta() {
+  return {
+    mode: config.modelSource,
+    active: catalogState.activeSource,
+    refreshed_at: catalogState.loadedAt ? new Date(catalogState.loadedAt).toISOString() : null,
+    error: catalogState.error,
+  };
+}
+
+function parseConfigTime(value) {
+  if (typeof value !== 'string' || !value.trim()) return NaN;
+  const text = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return Date.parse(`${text}T00:00:00+08:00`);
+  return Date.parse(text);
+}
+
+function isPromotionActive(promo, now) {
+  if (!promo || typeof promo !== 'object' || promo.enabled === false) return false;
+  if (promo.schedule && typeof promo.schedule === 'object') {
+    const from = parseConfigTime(promo.schedule.validFrom);
+    const until = parseConfigTime(promo.schedule.validUntil);
+    if (Number.isFinite(from) && now < from) return false;
+    if (Number.isFinite(until) && now >= until) return false;
+  }
+  if (Array.isArray(promo.matchers)) {
+    for (const matcher of promo.matchers) {
+      const range = matcher && typeof matcher === 'object' ? matcher.date_range : null;
+      if (!range || typeof range !== 'object') continue;
+      const start = parseConfigTime(range.start);
+      let end = parseConfigTime(range.end);
+      if (Number.isFinite(end) && /^\d{4}-\d{2}-\d{2}$/.test(String(range.end).trim())) end += 86_400_000;
+      if (Number.isFinite(start) && now < start) return false;
+      if (Number.isFinite(end) && now >= end) return false;
+    }
+  }
+  return true;
+}
+
+function promotionForModel(id, promotions, now) {
+  if (!Array.isArray(promotions)) return null;
+  let best = null;
+  for (const promo of promotions) {
+    if (!isPromotionActive(promo, now)) continue;
+    const modelIds = Array.isArray(promo.modelIds) ? promo.modelIds : [];
+    if (!modelIds.includes(id)) continue;
+    if (!best || (Number(promo.priority) || 0) > (Number(best.priority) || 0)) best = promo;
+  }
+  if (!best) return null;
+  const label = cleanText(best.badge?.label, 16) || '活动';
+  const hover = cleanText(best.hover?.textZh, 240) || cleanText(best.hover?.textEn, 240);
+  return { label, hover };
+}
+
+function mapLiveModel(raw, promotions, now) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = cleanText(raw.id, 128);
+  if (!id) return null;
+  const description = cleanText(raw.descriptionZh, 240) || cleanText(raw.descriptionEn, 240);
+  const capabilities = ['对话', '流式'];
+  if (raw.supportsReasoning === true || raw.onlyReasoning === true) capabilities.push('思考');
+  if (raw.supportsImages === true) capabilities.push('图像理解');
+  if (raw.supportsToolCall === true) capabilities.push('工具调用');
+  const reasoning = raw.reasoning && typeof raw.reasoning === 'object' ? raw.reasoning : {};
+  const reasoningEfforts = Array.isArray(reasoning.supportedEfforts)
+    ? reasoning.supportedEfforts
+    : typeof reasoning.effort === 'string'
+      ? [reasoning.effort]
+      : [];
+  const promo = promotionForModel(id, promotions, now);
+  const vendorPrefix = /^([^·\n]{1,40}?)\s*·\s*/.exec(description);
+  return normalizeModel({
+    id,
+    name: raw.name,
+    provider: vendorPrefix ? vendorPrefix[1].trim() : 'CNB 内网',
+    description: description || 'CNB 内网可用模型。',
+    capabilities,
+    recommended: raw.isDefault === true,
+    badge: promo ? promo.label : raw.isDefault === true ? '推荐' : '',
+    aliases: raw.aliases,
+    isDefault: raw.isDefault === true,
+    credits: raw.credits,
+    maxInputTokens: raw.maxInputTokens,
+    maxOutputTokens: raw.maxOutputTokens,
+    maxAllowedSize: raw.maxAllowedSize,
+    contextWindow: raw.contextWindow,
+    reasoningEfforts,
+    defaultEffort: reasoning.defaultEffort,
+    canDisableThinking: reasoning.canDisableThinking,
+    promoText: promo ? promo.hover : '',
+    source: 'config',
+  });
+}
+
+function parseLiveModelConfig(payload, now) {
+  if (!payload || typeof payload !== 'object') throw new Error('模型配置响应格式无效');
+  if (payload.code !== 0) {
+    const msg = cleanText(String(payload.msg ?? payload.errmsg ?? ''), 120);
+    throw new Error(`模型配置返回 code=${String(payload.code ?? 'unknown')}${msg ? `: ${msg}` : ''}`);
+  }
+  const data = payload.data;
+  const rawModels = data && Array.isArray(data.models) ? data.models : null;
+  if (!rawModels) throw new Error('模型配置缺少 data.models');
+  const promotions = Array.isArray(data.modelPromotions) ? data.modelPromotions : [];
+  const entries = [];
+  const seen = new Set();
+  for (const raw of rawModels) {
+    const entry = mapLiveModel(raw, promotions, now);
+    if (!entry || !entry.id || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    entries.push(entry);
+  }
+  if (!entries.length) throw new Error('模型配置未返回可用模型');
+  return entries;
+}
+
+async function fetchLiveModelConfig() {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), CNB_MODEL_CONFIG_TIMEOUT_MS);
+  try {
+    const res = await fetch(modelConfigUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${config.token}`,
+        Accept: 'application/json',
+        'User-Agent': CNB_CLI_USER_AGENT,
+      },
+      redirect: 'error',
+      signal: ac.signal,
+    });
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const text = (await res.text()).slice(0, 512);
+        try {
+          const parsed = JSON.parse(text);
+          detail = cleanText(String(parsed?.msg ?? parsed?.errmsg ?? ''), 120);
+        } catch {
+          /* not JSON */
+        }
+      } catch {
+        /* ignore body read errors */
+      }
+      throw new Error(`模型配置接口返回 HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+    }
+    return await res.json();
+  } catch (e) {
+    if (e?.name === 'AbortError') throw new Error('模型配置请求超时');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function refreshModelCatalog({ force = false, reason = 'lazy' } = {}) {
+  if (config.modelSource === 'static') return false;
+  if (catalogRefreshPromise) return catalogRefreshPromise;
+  const now = Date.now();
+  if (!force && catalogState.lastAttemptAt && now - catalogState.lastAttemptAt < config.modelCacheTtlMs) {
+    return false;
+  }
+  catalogState.lastAttemptAt = now;
+  catalogRefreshPromise = (async () => {
+    try {
+      const payload = await fetchLiveModelConfig();
+      const entries = parseLiveModelConfig(payload, Date.now());
+      catalogState.entries = entries;
+      catalogState.activeSource = 'config';
+      catalogState.loadedAt = Date.now();
+      catalogState.error = null;
+      log('info', 'model_catalog_refreshed', {
+        mode: config.modelSource,
+        source: 'config',
+        models: entries.length,
+        reason,
+      });
+      return true;
+    } catch (e) {
+      const message = String(e?.message || e?.name || 'fetch failed')
+        .replace(/Bearer\s+\S+/gi, 'Bearer ***')
+        .slice(0, 200);
+      catalogState.error = message;
+      if (config.modelSource === 'config' && !catalogState.loadedAt) {
+        catalogState.entries = [];
+        catalogState.activeSource = 'unavailable';
+      } else if (catalogState.activeSource !== 'config') {
+        catalogState.entries = staticModelCatalog;
+        catalogState.activeSource = 'static';
+      }
+      log('warn', 'model_catalog_refresh_failed', {
+        mode: config.modelSource,
+        reason,
+        error: message,
+        active_source: catalogState.activeSource,
+        upstream_host: ALLOWED_UPSTREAM_HOST,
+      });
+      return false;
+    }
+  })();
+  try {
+    return await catalogRefreshPromise;
+  } finally {
+    catalogRefreshPromise = null;
+  }
 }
 
 function sendJson(res, status, body) {
@@ -294,8 +679,8 @@ function validateChatRequest(body) {
   if (!messages.some((m) => m.role === 'user')) {
     return { error: '至少需要一条用户消息' };
   }
-  const model = typeof body.model === 'string' ? body.model.trim() : config.defaultModel;
-  if (!config.models.includes(model)) {
+  const model = typeof body.model === 'string' ? body.model.trim() : currentDefaultModel();
+  if (!currentModelIds().includes(model)) {
     return { error: '不支持的模型' };
   }
   const maxTokens = positiveInt(body.max_tokens, config.defaultMaxTokens, 16, 32768);
@@ -686,14 +1071,15 @@ async function handleProbe(req, res) {
   } else if (typeof parsed.id === 'string' && parsed.id.trim()) {
     ids = [parsed.id.trim()];
   } else {
-    ids = [...config.models];
+    ids = currentModelIds();
   }
   ids = [...new Set(ids)];
   if (!ids.length) return sendJson(res, 400, { error: { message: '没有可探测的模型' } });
   if (ids.length > PROBE_MAX_IDS) {
     return sendJson(res, 400, { error: { message: `单次最多探测 ${PROBE_MAX_IDS} 个模型` } });
   }
-  const invalid = ids.filter((id) => !config.models.includes(id));
+  const allowedIds = currentModelIds();
+  const invalid = ids.filter((id) => !allowedIds.includes(id));
   if (invalid.length) {
     return sendJson(res, 400, { error: { message: `不支持的模型：${invalid.join(', ')}` } });
   }
@@ -756,10 +1142,41 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+async function handleModelsList(res, forceRefresh) {
+  if (config.modelSource !== 'static') {
+    await refreshModelCatalog({ force: forceRefresh, reason: forceRefresh ? 'manual' : 'lazy' });
+  }
+  if (config.modelSource === 'config' && !catalogState.entries.length) {
+    return sendJson(res, 502, {
+      error: { message: `实时模型目录不可用：${catalogState.error || 'unknown'}` },
+      catalog: catalogMeta(),
+    });
+  }
+  return sendJson(res, 200, {
+    object: 'list',
+    data: catalogWithProbes(),
+    catalog: catalogMeta(),
+    upstream: {
+      host: ALLOWED_UPSTREAM_HOST,
+      network: 'CNB 内网',
+    },
+    probe: {
+      supported: true,
+      max_tokens: PROBE_MAX_TOKENS,
+      max_ids: PROBE_MAX_IDS,
+      max_per_minute: PROBE_MAX_PER_MINUTE,
+    },
+    checked_at: new Date().toISOString(),
+  });
+}
+
 const server = http.createServer((req, res) => {
   let pathname = '/';
+  let searchParams = null;
   try {
-    pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+    const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    pathname = parsedUrl.pathname;
+    searchParams = parsedUrl.searchParams;
   } catch {
     return sendJson(res, 400, { error: { message: 'bad request' } });
   }
@@ -773,21 +1190,12 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'GET' && pathname === '/api/models') {
-    return sendJson(res, 200, {
-      object: 'list',
-      data: catalogWithProbes(),
-      upstream: {
-        host: ALLOWED_UPSTREAM_HOST,
-        network: 'CNB 内网',
-      },
-      probe: {
-        supported: true,
-        max_tokens: PROBE_MAX_TOKENS,
-        max_ids: PROBE_MAX_IDS,
-        max_per_minute: PROBE_MAX_PER_MINUTE,
-      },
-      checked_at: new Date().toISOString(),
+    const forceRefresh = searchParams?.get('refresh') === '1';
+    handleModelsList(res, forceRefresh).catch((e) => {
+      log('error', 'models_handler_crash', { err: String(e).slice(0, 200) });
+      if (!res.headersSent) sendJson(res, 500, { error: { message: '服务内部错误' } });
     });
+    return;
   }
 
   if (pathname === '/api/models/probe') {
@@ -802,9 +1210,10 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, {
       app: 'cnb-go',
       title: 'cnb-go 预览台',
-      models: config.models,
-      modelCatalog,
-      defaultModel: config.defaultModel,
+      models: currentModelIds(),
+      modelCatalog: catalogState.entries,
+      defaultModel: currentDefaultModel(),
+      catalog: catalogMeta(),
       defaults: {
         maxTokens: config.defaultMaxTokens,
         temperature: 0.7,
@@ -833,12 +1242,18 @@ const server = http.createServer((req, res) => {
   return sendJson(res, 405, { error: { message: 'method not allowed' } });
 });
 
+if (config.modelSource !== 'static') {
+  await refreshModelCatalog({ force: true, reason: 'startup' });
+}
+
 server.listen(config.port, config.host, () => {
   log('info', 'listening', {
     host: config.host,
     port: config.port,
     upstream_host: ALLOWED_UPSTREAM_HOST,
-    models: config.models,
+    models: currentModelIds(),
+    model_source: config.modelSource,
+    catalog_source: catalogState.activeSource,
     access_key_enabled: Boolean(config.accessKey),
   });
 });

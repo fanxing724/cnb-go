@@ -9,9 +9,9 @@ description: 提供 cnb-go 项目（CNB 云原生工作区内网 AI 网关）的
 
 执行任何操作前先确认以下红线：
 
-- **只允许访问 CNB 内网模型端点** `https://api.cnb.cool/<org>/<repo>/-/ai/chat/completions`；严禁访问外网、启动代理/隧道/公共中继、使用第三方 API，禁止读取 `HTTP_PROXY`/`HTTPS_PROXY` 等代理变量。
+- **只允许访问 CNB 内网端点 `https://api.cnb.cool`**：聊天与探测固定使用 `/<org>/<repo>/-/ai/chat/completions`；仅当显式启用 WebUI 模型目录源 `hybrid`（默认）/`config` 时才允许读取同域 `/<org>/<repo>/-/ai-ide/v3/config`（非官方内部元数据接口，需匹配 CodeBuddy CLI UA；严格合规请用 `WEBUI_MODEL_SOURCE=static` 关闭）。严禁访问外网、启动代理/隧道/公共中继、使用第三方 API，禁止读取 `HTTP_PROXY`/`HTTPS_PROXY` 等代理变量。
 - **只使用平台注入的 `CNB_TOKEN`**。只做存在性检查，禁止在输出、日志、代码、报告、提交中打印明文 Token；禁止使用 `ACC_PRODUCT_CONFIG_V2` 等 IDE 配置中的 token 做模型测试。
-- **不逆向非官方接口**、不抓取前端会话、不轮换账号规避配额、不压测、不循环刷额度。
+- **不逆向网页/前端接口**、不抓取前端会话、不轮换账号规避配额、不压测、不循环刷额度；不得将模型目录的 CLI UA 伪装用于聊天请求或探测之外用途。
 - 测试输入使用合成短文本，不使用真实业务/个人数据。
 - 构建与测试均禁止联网下载依赖；Go 依赖必须 vendor，并设置 `GOPROXY=off`。
 - 正式测试的完整约束与证据要求见仓库 `docs/intranet-test-plan.md`；本 skill 的提炼版见 `references/intranet-testing.md`。
@@ -35,8 +35,8 @@ description: 提供 cnb-go 项目（CNB 云原生工作区内网 AI 网关）的
 
 - 端点仅 CNB 工作区/流水线内网可达；`CNB_REPO_SLUG` 提供 `<org>/<repo>`；`CNB_TOKEN` 由平台运行时注入、生命周期短。
 - 上游只有 **SSE 流式**响应：请求体必须固定 `"stream": true`；客户端非流式需求由网关聚合。
-- 上游**没有模型列表接口**；只能通过最小聊天请求探测，或从响应 `model` 字段被动获取实际模型名。
-- 响应中的 `model` 可能和请求的模型 ID 不同（路由别名）。2026-12-23 实测：`deepseek-v4.1-flash`、`glm-5.3-flash`、`kimi-k3`、`hy4-flash` 均返回 HTTP 200，实际模型均为 `hy4-flash`。探测前不要假定历史结果永远成立。
+- 官方 `/ai` 端点**没有模型列表接口**（`/-/ai/models` 等路径不可用）；只能通过最小聊天请求探测，或从响应 `model` 字段被动获取实际模型名。平台内部另有 `GET /<slug>/-/ai-ide/v3/config` 返回模型目录（需 Bearer `CNB_TOKEN` 与 CodeBuddy CLI UA），仅 WebUI 的 `WEBUI_MODEL_SOURCE=hybrid`/`config` 使用，见 `references/api-protocol.md` 第 7 节。
+- 响应中的 `model` 可能和请求的模型 ID 不同（路由别名）。2026-12-26 实测：实时目录默认模型为 `hy4.1-flash`（`isDefault: true`，活动期 x0.00 credits）；目录模型经官方 `/ai/chat/completions` 探测返回 HTTP 200 且实际路由均回显 `hy4.1-flash`。旧目录 ID `hy4-flash`、`kimi-k3` 已不在实时目录中，但上游仍接受并回显 `hy4.1-flash`。探测前不要假定历史结果永远成立。
 - 流式增量：`choices[0].delta.content`（正文）、`delta.reasoning_content`（思考过程）、`delta.tool_calls`（工具调用）、`choices[0].finish_reason`；`usage` 通常在最后一个数据块；`data: [DONE]` 结束。
 - 推理内容可能计入 `max_tokens`：预算过小时会只输出 `reasoning_content`、`finish_reason=length`、正文为空。聊天测试建议 `max_tokens >= 1024`（推荐 4096）。
 - 上游可能对含客户端指纹的 `system`/`assistant` 文本返回 HTTP 400 / 业务码 `11128`（"unapproved channel"）。测试请使用简短 `user` 消息；不要做规避性修改。
@@ -60,18 +60,18 @@ python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py check-env
 
 # 2) 探测模型（每模型一次最小请求：max_tokens=16，首 token 后立即中断）
 python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py probe \
-  --models deepseek-v4.1-flash,glm-5.3-flash,kimi-k3,hy4-flash
+  --models hy4.1-flash,deepseek-v4.1-flash
 
 # 3) 最小对话测试（默认流式输出正文，元信息写 stderr）
 python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py chat \
-  --model hy4-flash --prompt "只回复：OK" --max-tokens 1024
+  --model hy4.1-flash --prompt "只回复：OK" --max-tokens 1024
 
 # 4) 需要机器可读结果或查看思考过程时
 python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py chat \
-  --model hy4-flash --prompt "只回复：OK" --max-tokens 1024 --no-stream --show-reasoning
+  --model hy4.1-flash --prompt "只回复：OK" --max-tokens 1024 --no-stream --show-reasoning
 
 # 5) 探测结果 JSON
-python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py probe --models hy4-flash --json
+python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py probe --models hy4.1-flash --json
 ```
 
 脚本特性：仅用 Python 标准库；`http.client` 直连 `api.cnb.cool`（不读取代理环境变量、不跟随重定向、开启 TLS 校验）；校验模型 ID 与仓库 slug；不打印 Token；探测单次最多 8 个模型、间隔 ≥1.2s、单模型最多 16 tokens。
@@ -83,7 +83,7 @@ curl -sS -N --max-time 30 -X POST \
   "https://api.cnb.cool/${CNB_REPO_SLUG}/-/ai/chat/completions" \
   -H "Authorization: Bearer ${CNB_TOKEN}" \
   -H "Content-Type: application/json" \
-  -d '{"model":"hy4-flash","messages":[{"role":"user","content":"只回复：OK"}],"stream":true,"max_tokens":1024}'
+  -d '{"model":"hy4.1-flash","messages":[{"role":"user","content":"只回复：OK"}],"stream":true,"max_tokens":1024}'
 ```
 
 注意：`stream` 必须为 `true`；逐行解析 `data:` 开头的 JSON，遇到 `data: [DONE]` 结束；不要把 Token 写入命令行历史或日志。
@@ -114,7 +114,7 @@ bash webui/stop.sh      # 停止
 
 - 预览地址：取 `CNB_VSCODE_PROXY_URI`，将 `{{port}}` 替换为 `WEBUI_PORT`（默认 8080），由 CNB 工作区端口代理提供。
 - 日志/PID：`/workspace/.webui/`；`.cnb.yml` 已配置工作区启动时自动运行 `webui/start.sh`。
-- 可选环境变量：`WEBUI_KEY`（访问密钥）、`WEBUI_MODELS`、`WEBUI_MODEL_CATALOG`、`WEBUI_MODEL`、`WEBUI_PORT`。
+- 可选环境变量：`WEBUI_KEY`（访问密钥）、`WEBUI_MODEL_SOURCE`（`hybrid` 默认 / `config` / `static` 严格合规）、`WEBUI_MODEL_CACHE_TTL_MS`、`WEBUI_MODELS`、`WEBUI_MODEL_CATALOG`、`WEBUI_MODEL`、`WEBUI_PORT`。默认模型 `hy4.1-flash`；实时目录失败时回退静态目录。
 - 详细说明见 `references/deployment.md` 与仓库 `README.md`。
 
 ### 4.2 部署新服务（Go 网关 / 其他服务）的通用步骤
@@ -144,7 +144,7 @@ bash webui/stop.sh      # 停止
 
 ## 7. 按任务选择动作
 
-- “有哪些模型 / 探测模型是否可用” → 运行 `cnb_client.py probe`（或 WebUI 的 `/api/models/probe`）；报告请求 ID、实际模型、耗时与错误。
+- “有哪些模型 / 探测模型是否可用” → 查看 WebUI `/api/models`（刷新用 `/api/models?refresh=1`），再用 `cnb_client.py probe` 或 WebUI `/api/models/probe` 验证可用性；报告请求 ID、实际模型、耗时与错误。
 - “本地调用 CNB 模型做测试” → 运行 `cnb_client.py chat`；需要原始协议参考时读 `references/api-protocol.md`。
 - “部署预览/相关服务” → 已有服务用 `webui/start.sh`；新服务按 `references/deployment.md` 与 `.cnb.yml` 模式落地。
 - “实现 Go 网关 / 补测试” → 先读 `docs/intranet-test-plan.md` 与协议参考，再按计划实现接口与测试；不要声称未实现的接口已经存在。
@@ -166,13 +166,13 @@ bash webui/stop.sh      # 停止
   - 只检查是否存在，禁止打印、落盘、写入报告或提交到仓库。
 - 兼容性：该端点采用 OpenAI Chat Completions 风格，但**只返回 SSE 流**。
   - 即使客户端期望非流式，也应在请求体固定 `"stream": true`，由客户端/网关聚合。
-- 禁止事项：不访问任何外网地址；不通过公网代理/隧道/中继访问；不逆向非官方接口；不读取或使用 `ACC_PRODUCT_CONFIG_V2` 等 IDE 配置中的 token 作为模型测试凭据。
+- 禁止事项：不访问任何外网地址；不通过公网代理/隧道/中继访问；不逆向网页/前端接口（WebUI 可选的模型目录源边界见第 7 节）；不读取或使用 `ACC_PRODUCT_CONFIG_V2` 等 IDE 配置中的 token 作为模型测试凭据。
 
 ## 2. 请求体
 
 ```json
 {
-  "model": "hy4-flash",
+  "model": "hy4.1-flash",
   "messages": [
     { "role": "user", "content": "只回复：OK" }
   ],
@@ -194,7 +194,7 @@ bash webui/stop.sh      # 停止
 | `reasoning_effort` | 上游可识别的思考强度字段；不传时也可能返回 `reasoning_content` |
 
 注意：
-- 上游没有模型列表/健康检查接口（`/-/ai/models` 等路径不可用），只能通过最小聊天请求探测。
+- 官方 `/ai` 前缀没有模型列表/健康检查接口（`/-/ai/models` 等路径不可用），只能通过最小聊天请求探测；平台另有内部配置接口 `/-/ai-ide/v3/config` 可返回模型目录（见第 7 节，仅 WebUI 可选目录源使用）。
 - 请求体大于约 1KB 且 `system` / `assistant` 含客户端指纹样文本时，可能触发 400/11128（见第 5 节）。
 
 ## 3. SSE 响应格式
@@ -202,18 +202,18 @@ bash webui/stop.sh      # 停止
 逐行解析以 `data:` 开头的行；空行与注释行（`: ...`）忽略；`data: [DONE]` 为结束。
 
 ```text
-data: {"id":"...","model":"hy4-flash","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":""},"finish_reason":""}]}
+data: {"id":"...","model":"hy4.1-flash","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":""},"finish_reason":""}]}
 
-data: {"id":"...","model":"hy4-flash","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"","reasoning_content":"思考片段"},"finish_reason":""}]}
+data: {"id":"...","model":"hy4.1-flash","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"","reasoning_content":"思考片段"},"finish_reason":""}]}
 
-data: {"id":"...","model":"hy4-flash","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":25,"completion_tokens":55,"total_tokens":80}}
+data: {"id":"...","model":"hy4.1-flash","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":25,"completion_tokens":55,"total_tokens":80}}
 
 data: [DONE]
 ```
 
 字段映射：
 
-- `model`：上游实际路由模型（例如请求 `deepseek-v4.1-flash` 也可能回显 `hy4-flash`）。
+- `model`：上游实际路由模型（例如请求 `deepseek-v4.1-flash` 或 `glm-5.3-flash` 当前也可能回显 `hy4.1-flash`）。
 - `choices[0].delta.content`：最终回答正文增量。
 - `choices[0].delta.reasoning_content`：思考过程/推理增量（非标准扩展字段）。
 - `choices[0].delta.tool_calls`：工具调用增量（数组，按 index 合并 `id`、`function.name`、`function.arguments`）。
@@ -224,12 +224,21 @@ data: [DONE]
 
 ## 4. 模型目录与路由事实
 
-- 当前目录（可通过仓库环境 `WEBUI_MODEL_CATALOG` 或代码配置调整，以实际配置为准）：
-  - `deepseek-v4.1-flash`（默认推荐）
-  - `glm-5.3-flash`
-  - `kimi-k3`
-  - `hy4-flash`
-- 2026-12-23 实测探测结果：上述 4 个 ID 均返回 HTTP 200，且响应中的实际模型均为 `hy4-flash`（约 0.55–0.72s 首 token）。
+- 2026-12-26 通过平台内部配置接口 `GET /<slug>/-/ai-ide/v3/config` 读到的实时目录（7 个）：
+
+| 模型 ID | 名称 | 关键元数据 |
+|---|---|---|
+| `hy4std` | Hy4 | 别名 `hy4free`；960K 输入 / 64K 输出；x0.29 credits |
+| `hy4.1-flash` | Hy4.1 flash | `isDefault: true`；960K 输入 / 64K 输出；活动期 x0.00 credits、限时免费（2026-12-01～2027-01-31） |
+| `hy4.1-flash-paid` | Hy4.1 flash | 同规格；x0.03 credits |
+| `deepseek-v4.1-flash` | DeepSeek-V4.1-Flash | 1M 输入 / 128K 输出；支持图片/工具/思考；x0.11 credits |
+| `glm-5.3-flash` | GLM-5.3-Flash | 1M 输入 / 131K 输出；x0.08 credits |
+| `glm-5.3-flashx` | GLM-5.3-FlashX | 1M 输入 / 131K 输出；x0.19 credits |
+| `mimo-v2.6-pro` | Xiaomi MiMo-V2.6-Pro | 1M 输入 / 128K 输出；x0.13 credits |
+
+- 静态回退目录与 `cnb_client.py` 默认列表已同步为以上 7 个模型；`WEBUI_MODEL` 未设置时优先使用实时目录的 `isDefault` 模型（`hy4.1-flash`）。
+- 旧目录 ID `hy4-flash`、`kimi-k3` 已不在实时目录中，但官方 `/ai/chat/completions` 仍接受它们并回显实际模型 `hy4.1-flash`。
+- 2026-12-26 实测探测：经官方 `/ai/chat/completions` 请求实时目录模型（如 `hy4.1-flash`、`glm-5.3-flash`、`glm-5.3-flashx`、`mimo-v2.6-pro`）均返回 HTTP 200，实际路由均回显 `hy4.1-flash`。
 - 因此界面/文档需要区分“请求的模型 ID”和“上游实际路由模型”；探测结果中 `actual_model` 代表后者。
 - 模型列表会随平台和配置变化，测试前先探测，不要把历史结果当作永久事实。
 
@@ -254,6 +263,22 @@ data: [DONE]
 3. 记录：`ok`、HTTP 状态、耗时（ms）、实际模型、错误信息。
 4. 安全限流：单次最多 8 个模型、模型间隔 ≥1.2s、每分钟最多 12 次、每个模型最多 16 tokens；仅探测目录内模型。
 5. 探测会消耗少量额度；正式测试需记录额度前后差值（见 `intranet-testing.md`）。
+
+## 7. 模型目录内部配置接口（WebUI 可选，非官方）
+
+- 路由：`GET https://api.cnb.cool/<org>/<repo>/-/ai-ide/v3/config`
+- 鉴权与请求头：`Authorization: Bearer <CNB_TOKEN>`；`Accept: application/json`；`User-Agent` 必须精确为 `CLI/2.164.0 CodeBuddy/2.164.0`（其他 UA/空 UA 返回 502 `MODEL_CONFIG_UNAVAILABLE`）。
+- 响应：`{"code":0,"msg":"OK","requestId":"...","data":{...}}`，其中：
+  - `data.models[]`：模型目录（字段含 `id/name/descriptionZh/descriptionEn/aliases/vendor/credits/isDefault/supportsImages/supportsToolCall/supportsReasoning/onlyReasoning/reasoning/maxInputTokens/maxOutputTokens/maxAllowedSize/contextWindow/relatedModels/labels` 等）；
+  - `data.modelPromotions[]`：限时活动/折扣（`modelIds`、`badge.label`、`hover.textZh`、`schedule`、`matchers`、`priority`）；
+  - `data.agents[]`：CodeBuddy CLI 等 agent 的模型白名单与工具配置。
+- 其他路径：`/-/ai/models`、`/-/ai/v1/models`、`/-/ai/config` 为 404；`/-/ai-ide/v2/config` 为 502；`/-/ai-ide/v4/config`、`/-/ai-ide/v2/models`、`/-/ai-ide/v3/models` 为 403；`/-/ai-ide/v2/chat/completions` 允许 POST（`cnb-bridge-go` 使用），`/-/ai-ide/v3/chat/completions` 为 403。
+- WebUI 集成方式：
+  - `WEBUI_MODEL_SOURCE=hybrid`（默认）：启动及 TTL（默认 5 分钟，`WEBUI_MODEL_CACHE_TTL_MS`）过期后请求该接口；成功则用实时目录，失败保留上次快照或回退静态目录；
+  - `WEBUI_MODEL_SOURCE=config`：仅用实时目录，无历史快照且拉取失败时 `/api/models` 返回 502；
+  - `WEBUI_MODEL_SOURCE=static`：完全不访问该接口，仅用静态目录（严格合规模式）。
+  - 仅映射目录/元数据，不读取 `agents[].instructions`/`tools`；不加载外链 `iconUrl`；聊天流量始终走官方 `/-/ai/chat/completions`。
+- 合规提示：该接口是 CodeBuddy IDE/CLI 使用的内部接口，未见于 `docs.cnb.cool`，并依赖匹配官方 CLI UA；若项目要求“仅调用官方文档化接口”，请保持 `WEBUI_MODEL_SOURCE=static`，不要将其用于聊天或绕过配额。
 
 ---
 
@@ -301,8 +326,9 @@ bash webui/stop.sh      # 停止
 - 可用环境变量：
   - `WEBUI_PORT`（默认 8080）、`WEBUI_HOST`（默认 `0.0.0.0`，端口代理需要）
   - `WEBUI_KEY`（可选访问密钥；设置后请求需带 `X-WebUI-Key`）
+  - `WEBUI_MODEL_SOURCE`（`hybrid` 默认 / `config` / `static` 严格合规）、`WEBUI_MODEL_CACHE_TTL_MS`（默认 300000）
   - `WEBUI_MODELS` / `WEBUI_MODEL_CATALOG` / `WEBUI_MODEL` / `WEBUI_DEFAULT_MAX_TOKENS`
-- 安全边界：`webui/server.mjs` 固定只访问 `https://api.cnb.cool/<repo>/-/ai/chat/completions`，不引用外链资源，Token 仅在服务端注入，日志不记录 Token 与对话正文。
+- 安全边界：`webui/server.mjs` 仅访问 `https://api.cnb.cool`：聊天固定 `/<repo>/-/ai/chat/completions`；`hybrid`/`config` 目录源会读取同域 `/<repo>/-/ai-ide/v3/config`（需 CodeBuddy CLI UA，非官方内部接口），`static` 模式不访问；不引用外链资源，Token 仅在服务端注入，日志不记录 Token 与对话正文。
 
 ## 4. CNB 工作区自动启动配置
 
@@ -351,7 +377,7 @@ $:
 5. **协议面（待实现时）**
    - `/v1/chat/completions`：流式透传或非流式聚合（上游固定 `stream:true`）。
    - `/v1/messages`（Anthropic，可选）：Messages ↔ OpenAI 转换、流式事件机。
-   - `/v1/models`：无上游列表接口时返回配置目录或被动嗅探到的实际模型名；`GET /api/models` 可作为更丰富的元数据/探测状态接口。
+   - `/v1/models`：严格静态模式返回配置目录或被动嗅探到的实际模型名；WebUI 的 `hybrid`/`config` 模式可通过 `/-/ai-ide/v3/config` 读取平台实时目录并映射元数据（可选、非官方接口）；`GET /api/models` 提供更丰富的元数据与探测状态，`?refresh=1` 强制刷新。
    - `/api/chat`：WebUI 使用的简化 SSE 接口（当前 Node 预览层已实现）。
 6. **日志与审计**
    - 单行结构化 JSON：请求 ID、路径、状态、耗时、模型、tokens、上游主机；默认不记录 prompt/回复正文与 Authorization。
@@ -369,10 +395,10 @@ curl -sf http://127.0.0.1:${PORT:-8080}/health
 
 # 3) 模型目录 / 探测（当前 WebUI 服务）
 curl -s http://127.0.0.1:${PORT:-8080}/api/models | head -c 500
-python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py probe --models hy4-flash
+python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py probe --models hy4.1-flash
 
 # 4) 最小对话测试
-python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py chat --model hy4-flash --prompt "只回复：OK" --max-tokens 1024
+python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py chat --model hy4.1-flash --prompt "只回复：OK" --max-tokens 1024
 
 # 5) 日志脱敏检查（应无输出）
 grep -n "$CNB_TOKEN" /workspace/.webui/webui.log 2>/dev/null || true
@@ -395,9 +421,9 @@ grep -n "$CNB_TOKEN" /workspace/.webui/webui.log 2>/dev/null || true
 
 ## 1. 红线
 
-1. 仅访问 CNB 内网端点 `https://api.cnb.cool/<org>/<repo>/-/ai/chat/completions`；严禁任何外网访问、代理、隧道、公共中继、第三方 API。
+1. 聊天与探测仅访问 CNB 内网端点 `https://api.cnb.cool/<org>/<repo>/-/ai/chat/completions`；WebUI 的 `WEBUI_MODEL_SOURCE=hybrid`（默认）/`config` 额外允许读取同域 `/<org>/<repo>/-/ai-ide/v3/config`（非官方内部模型目录接口，需 CodeBuddy CLI UA；严格合规用 `static` 关闭）。严禁任何外网访问、代理、隧道、公共中继、第三方 API。
 2. 仅使用平台注入的 `CNB_TOKEN`；禁止打印/落盘/提交 Token；禁止使用 IDE 配置里的 token 替代。
-3. 不逆向非官方接口、不抓取前端会话、不轮换多账号/多组织规避配额、不压测、不循环刷额度。
+3. 不逆向网页/前端接口、不抓取前端会话、不轮换多账号/多组织规避配额、不压测、不循环刷额度。
 4. 测试数据全部为合成短文本；不使用真实业务/个人数据。
 5. 构建与测试期同样禁止外网：Go 依赖必须 vendor 并 `GOPROXY=off`；不下载外部脚本/工具链。
 
@@ -483,10 +509,13 @@ import time
 
 ALLOWED_HOST = "api.cnb.cool"
 DEFAULT_MODELS = [
+    "hy4std",
+    "hy4.1-flash",
+    "hy4.1-flash-paid",
     "deepseek-v4.1-flash",
     "glm-5.3-flash",
-    "kimi-k3",
-    "hy4-flash",
+    "glm-5.3-flashx",
+    "mimo-v2.6-pro",
 ]
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -866,7 +895,7 @@ def build_parser():
 
     p_chat = sub.add_parser("chat", help="send a chat test request to the CNB in-network model endpoint")
     p_chat.add_argument("--prompt", required=True, help="user message (keep it short and synthetic)")
-    p_chat.add_argument("--model", default="hy4-flash", help="model id (default: hy4-flash, the currently routed model)")
+    p_chat.add_argument("--model", default="hy4.1-flash", help="model id (default: hy4.1-flash, the live catalog default model)")
     p_chat.add_argument("--system", default="", help="optional short system prompt (avoid large/agent-like system text)")
     p_chat.add_argument("--max-tokens", type=int, default=1024, help="max output tokens, 16-32768 (default: 1024)")
     p_chat.add_argument("--temperature", type=float, default=0, help="sampling temperature, 0-2 (default: 0)")

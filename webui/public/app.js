@@ -10,7 +10,7 @@
     app: 'cnb-go',
     title: 'cnb-go 内网模型工作台',
     models: [],
-    defaultModel: 'deepseek-v4.1-flash',
+    defaultModel: 'hy4.1-flash',
     defaults: { maxTokens: 4096, temperature: 0.7 },
     authRequired: false,
     upstream: { host: 'api.cnb.cool', network: 'CNB 内网' },
@@ -111,6 +111,7 @@
     models: [],
     modelsLoading: true,
     modelsError: '',
+    catalogMeta: null,
     currentView: 'chat',
     conversations: [],
     currentId: null,
@@ -308,6 +309,16 @@
     const caps = Array.isArray(raw?.capabilities)
       ? raw.capabilities.map((c) => String(c).trim()).filter(Boolean).slice(0, 8)
       : ['对话', '流式'];
+    const aliases = Array.isArray(raw?.aliases)
+      ? raw.aliases.map((c) => String(c).trim()).filter(Boolean).slice(0, 8)
+      : [];
+    const reasoningEfforts = Array.isArray(raw?.reasoningEfforts)
+      ? raw.reasoningEfforts.map((c) => String(c).trim()).filter(Boolean).slice(0, 8)
+      : [];
+    const positiveNumber = (value) => {
+      const n = Number(value);
+      return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+    };
     return {
       id,
       name: typeof raw?.name === 'string' && raw.name.trim() ? raw.name.trim() : id,
@@ -319,6 +330,16 @@
       protocol: typeof raw?.protocol === 'string' ? raw.protocol : 'OpenAI 兼容',
       stream: raw?.stream !== false,
       status: raw?.status || 'available',
+      aliases,
+      isDefault: Boolean(raw?.isDefault),
+      credits: typeof raw?.credits === 'string' ? raw.credits : '',
+      maxInputTokens: positiveNumber(raw?.maxInputTokens),
+      maxOutputTokens: positiveNumber(raw?.maxOutputTokens),
+      reasoningEfforts,
+      defaultEffort: typeof raw?.defaultEffort === 'string' ? raw.defaultEffort : '',
+      canDisableThinking: typeof raw?.canDisableThinking === 'boolean' ? raw.canDisableThinking : null,
+      promoText: typeof raw?.promoText === 'string' ? raw.promoText : '',
+      source: typeof raw?.source === 'string' ? raw.source : '',
     };
   }
 
@@ -406,8 +427,11 @@
     const haystack = [
       model.id,
       model.name,
+      model.provider,
       model.description,
       model.badge,
+      model.credits,
+      ...(model.aliases || []),
       ...(model.capabilities || []),
     ]
       .join(' ')
@@ -419,6 +443,17 @@
     if (!Number.isFinite(ms) || ms <= 0) return '-';
     if (ms < 1000) return `${Math.round(ms)} ms`;
     return `${(ms / 1000).toFixed(1)} s`;
+  }
+
+  function formatTokens(n) {
+    const num = Number(n);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    if (num >= 1000000) {
+      const m = num / 1000000;
+      return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+    }
+    if (num >= 1000) return `${Math.round(num / 1000)}K`;
+    return String(Math.round(num));
   }
 
   function formatTime(ts) {
@@ -558,10 +593,25 @@
     renderTopbarTitle();
   }
 
+  function catalogSourceLabel() {
+    const meta = state.catalogMeta;
+    if (!meta) return '';
+    if (meta.mode === 'static') return '静态目录';
+    if (meta.active === 'config') return '实时目录';
+    if (meta.active === 'static') return meta.error ? '回退静态目录' : '静态目录';
+    if (meta.active === 'unavailable') return '目录不可用';
+    return '';
+  }
+
   function renderTopbarTitle() {
     if (state.currentView === 'models') {
       el.viewTitle.textContent = '模型列表';
-      const count = state.modelsLoading ? '正在加载模型列表…' : state.modelsError && !state.models.length ? '模型列表加载失败' : `${state.models.length} 个可用模型 · CNB 内网`;
+      const sourceLabel = catalogSourceLabel();
+      const count = state.modelsLoading
+        ? '正在加载模型列表…'
+        : state.modelsError && !state.models.length
+          ? '模型列表加载失败'
+          : `${state.models.length} 个可用模型 · CNB 内网${sourceLabel ? ` · ${sourceLabel}` : ''}`;
       el.viewSubtitle.textContent = count;
       return;
     }
@@ -856,6 +906,20 @@
       : runtime
         ? `上次对话失败：${runtime.message || '未知错误'}`
         : '';
+    const metaItems = [
+      ['提供方', model.provider],
+      ['调用协议', model.protocol],
+      model.maxInputTokens ? ['上下文', formatTokens(model.maxInputTokens)] : null,
+      model.maxOutputTokens ? ['最大输出', formatTokens(model.maxOutputTokens)] : null,
+      model.credits ? ['计费', model.credits] : null,
+      model.aliases?.length ? ['别名', model.aliases.join(', ')] : null,
+      ['上游实际', actual || '未探测'],
+      ['探测耗时', probe && probe.ok ? formatDuration(probe.latency_ms) : '-'],
+    ];
+    const metaHtml = metaItems
+      .filter(Boolean)
+      .map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`)
+      .join('');
 
     const card = document.createElement('article');
     card.className = `model-card${isActive ? ' active' : ''}${state.health.status === 'offline' ? ' offline' : ''}${probing ? ' probing' : ''}`;
@@ -875,13 +939,9 @@
       </div>
       <p class="model-desc">${escapeHtml(model.description || 'CNB 内网可用模型。')}</p>
       <div class="model-tags">${capsHtml || '<span class="cap-tag">对话</span>'}</div>
-      <dl class="model-meta">
-        <div><dt>提供方</dt><dd>${escapeHtml(model.provider)}</dd></div>
-        <div><dt>调用协议</dt><dd>${escapeHtml(model.protocol)}</dd></div>
-        <div><dt>上游实际</dt><dd>${actual ? escapeHtml(actual) : '未探测'}</dd></div>
-        <div><dt>探测耗时</dt><dd>${probe && probe.ok ? escapeHtml(formatDuration(probe.latency_ms)) : '-'}</dd></div>
-      </dl>
+      <dl class="model-meta">${metaHtml}</dl>
       ${routed ? `<div class="model-route-note">该模型 ID 由上游路由为 <strong>${escapeHtml(actual)}</strong></div>` : ''}
+      ${model.promoText ? `<div class="model-route-note">${escapeHtml(model.promoText)}</div>` : ''}
       <div class="model-probe-line">${escapeHtml(probeLine)}${stats ? ` · 对话 ${stats.requests} 次` : ''}</div>
       ${alertMsg ? `<div class="model-alert">${escapeHtml(alertMsg)}</div>` : ''}
       <div class="model-card-foot">
@@ -1620,7 +1680,7 @@
     }
   }
 
-  async function loadModels() {
+  async function loadModels(forceRefresh = false) {
     state.modelsLoading = true;
     state.modelsError = '';
     renderModelsView();
@@ -1630,12 +1690,22 @@
 
     let ok = false;
     try {
-      const res = await fetch('/api/models', { cache: 'no-store' });
-      if (!res.ok) throw new Error(`加载失败（HTTP ${res.status}）`);
+      const res = await fetch(`/api/models${forceRefresh ? '?refresh=1' : ''}`, { cache: 'no-store' });
+      if (!res.ok) {
+        let message = `加载失败（HTTP ${res.status}）`;
+        try {
+          const errBody = await res.json();
+          if (errBody?.error?.message) message = errBody.error.message;
+        } catch {
+          /* ignore error body */
+        }
+        throw new Error(message);
+      }
       const data = await res.json();
       const rawList = Array.isArray(data?.data) ? data.data : [];
       const list = rawList.map(normalizeModel).filter((m) => m.id);
       if (!list.length) throw new Error('模型服务未返回可用模型');
+      state.catalogMeta = data?.catalog && typeof data.catalog === 'object' ? data.catalog : null;
       state.models = list;
       state.probes = {};
       for (const raw of rawList) {
@@ -1913,14 +1983,14 @@
     el.modelsRetry.addEventListener('click', async () => {
       el.modelsRetry.disabled = true;
       el.modelsRetry.textContent = '加载中…';
-      await loadModels();
+      await loadModels(true);
       el.modelsRetry.disabled = false;
       el.modelsRetry.textContent = '重新加载';
     });
     el.refreshModels.addEventListener('click', async () => {
       if (state.modelsLoading) return;
       el.refreshModels.disabled = true;
-      const ok = await loadModels();
+      const ok = await loadModels(true);
       el.refreshModels.disabled = false;
       if (ok) showToast('模型列表已刷新', 'success');
     });

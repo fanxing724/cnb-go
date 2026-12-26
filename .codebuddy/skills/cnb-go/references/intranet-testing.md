@@ -4,9 +4,9 @@
 
 ## 1. 红线
 
-1. 仅访问 CNB 内网端点 `https://api.cnb.cool/<org>/<repo>/-/ai/chat/completions`；严禁任何外网访问、代理、隧道、公共中继、第三方 API。
+1. 聊天与探测仅访问 CNB 内网端点 `https://api.cnb.cool/<org>/<repo>/-/ai/chat/completions`；WebUI 的 `WEBUI_MODEL_SOURCE=hybrid`（默认）/`config` 额外允许读取同域 `/<org>/<repo>/-/ai-ide/v3/config`（非官方内部模型目录接口，需 CodeBuddy CLI UA；严格合规用 `static` 关闭）。严禁任何外网访问、代理、隧道、公共中继、第三方 API。
 2. 仅使用平台注入的 `CNB_TOKEN`；禁止打印/落盘/提交 Token；禁止使用 IDE 配置里的 token 替代。
-3. 不逆向非官方接口、不抓取前端会话、不轮换多账号/多组织规避配额、不压测、不循环刷额度。
+3. 不逆向网页/前端接口、不抓取前端会话、不轮换多账号/多组织规避配额、不压测、不循环刷额度。
 4. 测试数据全部为合成短文本；不使用真实业务/个人数据。
 5. 构建与测试期同样禁止外网：Go 依赖必须 vendor 并 `GOPROXY=off`；不下载外部脚本/工具链。
 

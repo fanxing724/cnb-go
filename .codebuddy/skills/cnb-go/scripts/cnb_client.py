@@ -21,10 +21,13 @@ import time
 
 ALLOWED_HOST = "api.cnb.cool"
 DEFAULT_MODELS = [
+    "hy4std",
+    "hy4.1-flash",
+    "hy4.1-flash-paid",
     "deepseek-v4.1-flash",
     "glm-5.3-flash",
-    "kimi-k3",
-    "hy4-flash",
+    "glm-5.3-flashx",
+    "mimo-v2.6-pro",
 ]
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -404,7 +407,7 @@ def build_parser():
 
     p_chat = sub.add_parser("chat", help="send a chat test request to the CNB in-network model endpoint")
     p_chat.add_argument("--prompt", required=True, help="user message (keep it short and synthetic)")
-    p_chat.add_argument("--model", default="hy4-flash", help="model id (default: hy4-flash, the currently routed model)")
+    p_chat.add_argument("--model", default="hy4.1-flash", help="model id (default: hy4.1-flash, the live catalog default model)")
     p_chat.add_argument("--system", default="", help="optional short system prompt (avoid large/agent-like system text)")
     p_chat.add_argument("--max-tokens", type=int, default=1024, help="max output tokens, 16-32768 (default: 1024)")
     p_chat.add_argument("--temperature", type=float, default=0, help="sampling temperature, 0-2 (default: 0)")
