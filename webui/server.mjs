@@ -6,6 +6,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import {
+  buildUpstreamChatPayload,
+  createChatCompletionAggregator,
+  createSseLineNormalizer,
+  openAIError,
+  validateOpenAIChatRequest,
+} from './openai.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -278,6 +285,8 @@ const config = {
   defaultMaxTokens: positiveInt(process.env.WEBUI_DEFAULT_MAX_TOKENS || 4096, 4096, 64, 32768),
   connectTimeoutMs: positiveInt(process.env.WEBUI_CONNECT_TIMEOUT_MS || 30_000, 30_000, 1000, 120_000),
   idleTimeoutMs: positiveInt(process.env.WEBUI_IDLE_TIMEOUT_MS || 180_000, 180_000, 1000, 600_000),
+  authFailWindowMs: positiveInt(process.env.WEBUI_AUTH_FAIL_WINDOW_MS || 60_000, 60_000, 5_000, 3_600_000),
+  authFailMax: positiveInt(process.env.WEBUI_AUTH_FAIL_MAX || 10, 10, 1, 1000),
 };
 
 const staticModelCatalog = buildStaticModelCatalog();
@@ -294,6 +303,42 @@ let catalogRefreshPromise = null;
 const probeState = new Map();
 const probeTimestamps = [];
 let lastProbeAt = 0;
+
+// In-memory chat usage accounting (per process boot, reset on restart).
+const bootedAt = Date.now();
+const bootId = `${process.pid.toString(36)}-${bootedAt.toString(36)}`;
+const usageState = {
+  totals: { requests: 0, errors: 0, prompt_tokens: 0, completion_tokens: 0 },
+  byModel: new Map(),
+};
+
+function recordUsage({ model = null, promptTokens = 0, completionTokens = 0, error = false } = {}) {
+  const prompt = Number.isFinite(Number(promptTokens)) ? Math.max(0, Math.round(Number(promptTokens))) : 0;
+  const completion = Number.isFinite(Number(completionTokens)) ? Math.max(0, Math.round(Number(completionTokens))) : 0;
+  usageState.totals.requests += 1;
+  if (error) usageState.totals.errors += 1;
+  usageState.totals.prompt_tokens += prompt;
+  usageState.totals.completion_tokens += completion;
+  const key = typeof model === 'string' && model ? model : 'unknown';
+  let entry = usageState.byModel.get(key);
+  if (!entry) {
+    entry = { requests: 0, errors: 0, prompt_tokens: 0, completion_tokens: 0 };
+    usageState.byModel.set(key, entry);
+  }
+  entry.requests += 1;
+  if (error) entry.errors += 1;
+  entry.prompt_tokens += prompt;
+  entry.completion_tokens += completion;
+}
+
+function usageSnapshot() {
+  return {
+    boot_id: bootId,
+    booted_at: new Date(bootedAt).toISOString(),
+    totals: { ...usageState.totals },
+    by_model: Object.fromEntries([...usageState.byModel.entries()].map(([id, value]) => [id, { ...value }])),
+  };
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -365,6 +410,16 @@ function catalogWithProbes() {
 
 function currentModelIds() {
   return catalogState.entries.map((model) => model.id);
+}
+
+function resolveCatalogModel(name) {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return null;
+  return (
+    catalogState.entries.find((model) => model.id === trimmed) ||
+    catalogState.entries.find((model) => Array.isArray(model.aliases) && model.aliases.includes(trimmed)) ||
+    null
+  );
 }
 
 function currentDefaultModel() {
@@ -606,17 +661,60 @@ function securityHeaders(res) {
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
 }
 
-function checkAccess(req) {
-  if (!config.accessKey) return true;
-  const provided = String(req.headers['x-webui-key'] || '');
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(config.accessKey, 'utf8');
-  if (a.length !== b.length) return false;
+function safeEqual(a, b) {
+  const left = Buffer.from(a, 'utf8');
+  const right = Buffer.from(b, 'utf8');
+  if (left.length !== right.length) return false;
   try {
-    return crypto.timingSafeEqual(a, b);
+    return crypto.timingSafeEqual(left, right);
   } catch {
     return false;
   }
+}
+
+const authFailures = [];
+
+function pruneAuthFailures(now) {
+  while (authFailures.length && now - authFailures[0] > config.authFailWindowMs) authFailures.shift();
+}
+
+function authenticate(req) {
+  if (!config.accessKey) return { ok: true };
+  const expected = config.accessKey;
+  const expectedBearer = `Bearer ${expected}`;
+  const candidates = [];
+  const authorization = String(req.headers.authorization || '').trim();
+  if (authorization) candidates.push(authorization);
+  const xApiKey = String(req.headers['x-api-key'] || '').trim();
+  if (xApiKey) candidates.push(xApiKey, `Bearer ${xApiKey}`);
+  const webuiKey = String(req.headers['x-webui-key'] || '').trim();
+  if (webuiKey) candidates.push(webuiKey);
+  for (const candidate of candidates) {
+    if (safeEqual(candidate, expected) || safeEqual(candidate, expectedBearer)) return { ok: true };
+  }
+
+  const now = Date.now();
+  pruneAuthFailures(now);
+  authFailures.push(now);
+  if (authFailures.length > config.authFailMax) {
+    const retryAfter = Math.max(1, Math.ceil((config.authFailWindowMs - (now - authFailures[0])) / 1000));
+    return {
+      ok: false,
+      status: 429,
+      retryAfter,
+      error: { message: '鉴权失败次数过多，请稍后再试', type: 'rate_limit_error' },
+    };
+  }
+  return {
+    ok: false,
+    status: 401,
+    error: { message: '需要访问密钥或密钥无效', type: 'authentication_error' },
+  };
+}
+
+function sendAuthFailure(res, auth) {
+  if (auth.retryAfter) res.setHeader('Retry-After', String(auth.retryAfter));
+  return sendJson(res, auth.status || 401, { error: auth.error || { message: '需要访问密钥', type: 'authentication_error' } });
 }
 
 function readBody(req, maxBytes) {
@@ -709,9 +807,8 @@ async function handleChat(req, res) {
   if (req.method !== 'POST') {
     return sendJson(res, 405, { error: { message: 'method not allowed' } });
   }
-  if (!checkAccess(req)) {
-    return sendJson(res, 401, { error: { message: '需要访问密钥', type: 'auth_error' } });
-  }
+  const auth = authenticate(req);
+  if (!auth.ok) return sendAuthFailure(res, auth);
 
   let raw;
   try {
@@ -769,6 +866,7 @@ async function handleChat(req, res) {
   } catch (e) {
     clearTimeout(connectTimer);
     if (clientGone) return;
+    recordUsage({ model, error: true });
     const timedOut = ac.signal.aborted;
     log('warn', 'upstream_connect_failed', {
       req_id: reqId,
@@ -790,6 +888,7 @@ async function handleChat(req, res) {
       text = '';
     }
     if (clientGone) return;
+    recordUsage({ model, error: true });
     const message = extractUpstreamError(upstreamRes.status, text);
     log('warn', 'upstream_http_error', {
       req_id: reqId,
@@ -802,6 +901,7 @@ async function handleChat(req, res) {
     });
   }
   if (!upstreamRes.body) {
+    recordUsage({ model, error: true });
     return sendJson(res, 502, { error: { message: '模型服务未返回响应流' } });
   }
 
@@ -907,6 +1007,12 @@ async function handleChat(req, res) {
       /* already closed */
     }
     if (!res.writableEnded && !res.destroyed) res.end();
+    recordUsage({
+      model: actualModel,
+      promptTokens: usage?.prompt_tokens,
+      completionTokens: usage?.completion_tokens,
+      error: Boolean(streamError) && !clientGone,
+    });
     log('info', 'chat_done', {
       req_id: reqId,
       upstream_host: ALLOWED_UPSTREAM_HOST,
@@ -1040,9 +1146,8 @@ async function handleProbe(req, res) {
   if (req.method !== 'POST') {
     return sendJson(res, 405, { error: { message: 'method not allowed' } });
   }
-  if (!checkAccess(req)) {
-    return sendJson(res, 401, { error: { message: '需要访问密钥', type: 'auth_error' } });
-  }
+  const auth = authenticate(req);
+  if (!auth.ok) return sendAuthFailure(res, auth);
 
   let raw = '';
   try {
@@ -1121,6 +1226,397 @@ async function handleProbe(req, res) {
     probed_at: new Date().toISOString(),
     quota_note: `每个模型仅发送一次最小请求（最多 ${PROBE_MAX_TOKENS} tokens），首 token 后立即中断`,
   });
+}
+
+function sendOpenAIError(res, status, message, options) {
+  return sendJson(res, status, openAIError(message, options));
+}
+
+async function readResponseTextWithIdle(body, ac) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let idleTimer = null;
+  const bumpIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => ac.abort(), config.idleTimeoutMs);
+  };
+  try {
+    bumpIdle();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bumpIdle();
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return text;
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    try {
+      await reader.cancel();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+function handleOpenAIModels(req, res) {
+  if (req.method !== 'GET') return sendOpenAIError(res, 405, 'Use GET for /v1/models', { code: 'method_not_allowed' });
+  const auth = authenticate(req);
+  if (!auth.ok) return sendAuthFailure(res, auth);
+  if (config.modelSource === 'config' && !catalogState.entries.length) {
+    return sendOpenAIError(res, 502, `实时模型目录不可用：${catalogState.error || 'unknown'}`, { type: 'server_error' });
+  }
+  const data = catalogState.entries.map((model) => {
+    const item = {
+      id: model.id,
+      object: 'model',
+      created: 0,
+      owned_by: 'cnb',
+    };
+    if (model.name) item.name = model.name;
+    if (model.description) item.description = model.description;
+    if (Array.isArray(model.capabilities) && model.capabilities.length) item.capabilities = model.capabilities;
+    if (model.maxInputTokens) item.context_length = model.maxInputTokens;
+    if (model.maxOutputTokens) item.max_output_tokens = model.maxOutputTokens;
+    if (model.credits) item.credits = model.credits;
+    if (Array.isArray(model.aliases) && model.aliases.length) item.aliases = model.aliases;
+    if (model.isDefault) item.is_default = true;
+    return item;
+  });
+  return sendJson(res, 200, { object: 'list', data });
+}
+
+function handleUsage(req, res) {
+  if (req.method !== 'GET') return sendOpenAIError(res, 405, 'Use GET for /api/usage', { code: 'method_not_allowed' });
+  const auth = authenticate(req);
+  if (!auth.ok) return sendAuthFailure(res, auth);
+  return sendJson(res, 200, usageSnapshot());
+}
+
+async function handleOpenAIChat(req, res) {
+  if (req.method !== 'POST') return sendOpenAIError(res, 405, 'Use POST for /v1/chat/completions', { code: 'method_not_allowed' });
+  const auth = authenticate(req);
+  if (!auth.ok) return sendAuthFailure(res, auth);
+
+  let raw;
+  try {
+    raw = await readBody(req, MAX_BODY_BYTES);
+  } catch (e) {
+    if (e.code === 413) return sendOpenAIError(res, 413, '请求体过大', { code: 'request_too_large' });
+    if (e.code === 'ABORTED') return;
+    return sendOpenAIError(res, 400, '读取请求失败');
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return sendOpenAIError(res, 400, 'request body is not valid JSON');
+  }
+  const checked = validateOpenAIChatRequest(parsed);
+  if (checked.error) return sendOpenAIError(res, 400, checked.error);
+  const entry = resolveCatalogModel(checked.value.model);
+  if (!entry) {
+    return sendOpenAIError(res, 404, `model not found: ${checked.value.model}`, { code: 'model_not_found' });
+  }
+  const requestedModel = checked.value.model;
+  const model = entry.id;
+  const wantStream = checked.value.stream;
+  const upstreamPayload = buildUpstreamChatPayload(parsed, model);
+
+  const reqId = crypto.randomBytes(6).toString('hex');
+  const started = Date.now();
+  const ac = new AbortController();
+  let clientGone = false;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientGone = true;
+      ac.abort();
+    }
+  });
+
+  let upstreamRes;
+  let connectTimer = setTimeout(() => ac.abort(), config.connectTimeoutMs);
+  try {
+    upstreamRes = await fetch(upstreamUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.token}`,
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(upstreamPayload),
+      redirect: 'error',
+      signal: ac.signal,
+    });
+  } catch (e) {
+    clearTimeout(connectTimer);
+    if (clientGone) return;
+    const timedOut = ac.signal.aborted;
+    recordUsage({ model, error: true });
+    log('warn', 'openai_upstream_connect_failed', {
+      req_id: reqId,
+      upstream_host: ALLOWED_UPSTREAM_HOST,
+      reason: timedOut ? 'timeout' : String(e?.name || 'fetch_error'),
+      ms: Date.now() - started,
+    });
+    return sendOpenAIError(res, timedOut ? 504 : 502, timedOut ? '模型服务连接超时' : '无法连接 CNB 内网模型服务', {
+      type: 'upstream_error',
+    });
+  }
+  clearTimeout(connectTimer);
+
+  if (!upstreamRes.ok) {
+    let text = '';
+    try {
+      text = (await upstreamRes.text()).slice(0, 4096);
+    } catch {
+      text = '';
+    }
+    if (clientGone) return;
+    const message = extractUpstreamError(upstreamRes.status, text);
+    recordUsage({ model, error: true });
+    log('warn', 'openai_upstream_http_error', {
+      req_id: reqId,
+      upstream_host: ALLOWED_UPSTREAM_HOST,
+      status: upstreamRes.status,
+      ms: Date.now() - started,
+    });
+    return sendOpenAIError(res, upstreamRes.status >= 500 ? 502 : upstreamRes.status, message, { type: 'upstream_error' });
+  }
+  if (!upstreamRes.body) {
+    recordUsage({ model, error: true });
+    return sendOpenAIError(res, 502, '模型服务未返回响应流', { type: 'upstream_error' });
+  }
+
+  const isEventStream = String(upstreamRes.headers.get('content-type') || '').toLowerCase().includes('text/event-stream');
+
+  // Usually upstream always speaks SSE after stream:true; if it answers with a
+  // plain JSON completion instead, return it as-is so clients still work.
+  if (!isEventStream) {
+    let text;
+    try {
+      text = await readResponseTextWithIdle(upstreamRes.body, ac);
+    } catch (e) {
+      if (clientGone) return;
+      const timedOut = ac.signal.aborted;
+      recordUsage({ model, error: true });
+      return sendOpenAIError(res, timedOut ? 504 : 502, timedOut ? '模型响应超时' : '模型响应流中断', {
+        type: 'upstream_error',
+      });
+    }
+    if (clientGone) return;
+    let direct = null;
+    try {
+      direct = JSON.parse(text);
+    } catch {
+      direct = null;
+    }
+    if (!direct || typeof direct !== 'object' || Array.isArray(direct)) {
+      recordUsage({ model, error: true });
+      return sendOpenAIError(res, 502, '上游返回了无法解析的响应', { type: 'upstream_error' });
+    }
+    if (direct.error && !direct.choices) {
+      recordUsage({ model, error: true });
+      return sendJson(res, 502, direct);
+    }
+    recordUsage({
+      model,
+      promptTokens: direct?.usage?.prompt_tokens,
+      completionTokens: direct?.usage?.completion_tokens,
+    });
+    log('info', 'openai_chat_done', {
+      req_id: reqId,
+      upstream_host: ALLOWED_UPSTREAM_HOST,
+      status: 'ok',
+      stream: wantStream,
+      model,
+      ms: Date.now() - started,
+    });
+    return sendJson(res, 200, direct);
+  }
+
+  if (!wantStream) {
+    let text;
+    try {
+      text = await readResponseTextWithIdle(upstreamRes.body, ac);
+    } catch (e) {
+      if (clientGone) return;
+      const timedOut = ac.signal.aborted;
+      recordUsage({ model, error: true });
+      log('warn', 'openai_upstream_aggregate_failed', {
+        req_id: reqId,
+        upstream_host: ALLOWED_UPSTREAM_HOST,
+        reason: timedOut ? 'idle_timeout' : String(e?.name || 'stream_error'),
+        ms: Date.now() - started,
+      });
+      return sendOpenAIError(res, timedOut ? 504 : 502, timedOut ? '模型响应超时' : '模型响应流中断', {
+        type: 'upstream_error',
+      });
+    }
+    if (clientGone) return;
+
+    const aggregator = createChatCompletionAggregator();
+    for (const rawLine of text.split('\n')) {
+      const trimmed = rawLine.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      const payload = trimmed.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        aggregator.addChunk(JSON.parse(payload));
+      } catch {
+        /* ignore malformed lines */
+      }
+    }
+    const completion = aggregator.finish();
+    const actualModel = typeof completion.model === 'string' && completion.model ? completion.model : model;
+    recordUsage({
+      model: actualModel,
+      promptTokens: completion.usage?.prompt_tokens,
+      completionTokens: completion.usage?.completion_tokens,
+    });
+    log('info', 'openai_chat_done', {
+      req_id: reqId,
+      upstream_host: ALLOWED_UPSTREAM_HOST,
+      status: 'ok',
+      stream: false,
+      model: actualModel,
+      requested_model: requestedModel,
+      prompt_tokens: completion.usage?.prompt_tokens ?? null,
+      completion_tokens: completion.usage?.completion_tokens ?? null,
+      ms: Date.now() - started,
+    });
+    return sendJson(res, 200, completion);
+  }
+
+  securityHeaders(res);
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+
+  const reader = upstreamRes.body.getReader();
+  const decoder = new TextDecoder();
+  const normalizeLine = createSseLineNormalizer();
+  let buffer = '';
+  let idleTimer = null;
+  let streamError = null;
+  let sawDone = false;
+  let actualModel = model;
+  let usage = null;
+  let finishReason = null;
+  let contentChars = 0;
+  let reasoningChars = 0;
+  let toolCallFragments = 0;
+  const bumpIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => ac.abort(), config.idleTimeoutMs);
+  };
+  const writeChunk = async (text) => {
+    if (res.writableEnded || res.destroyed) return false;
+    if (!res.write(text)) {
+      await new Promise((resolve) => {
+        const done = () => {
+          res.off('drain', done);
+          res.off('close', done);
+          resolve();
+        };
+        res.once('drain', done);
+        res.once('close', done);
+      });
+    }
+    return !res.destroyed;
+  };
+  const handleLine = async (line) => {
+    const normalized = normalizeLine(line);
+    if (normalized.chunk) {
+      const chunk = normalized.chunk;
+      if (typeof chunk.model === 'string' && chunk.model && chunk.model !== 'unknown') actualModel = chunk.model;
+      if (chunk.usage && typeof chunk.usage === 'object') usage = chunk.usage;
+      const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+      for (const choice of choices) {
+        if (!choice || typeof choice !== 'object') continue;
+        const delta = choice.delta || {};
+        if (typeof delta.content === 'string') contentChars += delta.content.length;
+        if (typeof delta.reasoning_content === 'string') reasoningChars += delta.reasoning_content.length;
+        if (Array.isArray(delta.tool_calls)) toolCallFragments += delta.tool_calls.length;
+        if (choice.finish_reason) finishReason = choice.finish_reason;
+      }
+    }
+    if (normalized.done) sawDone = true;
+    if (normalized.line) await writeChunk(normalized.line);
+  };
+
+  try {
+    bumpIdle();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bumpIdle();
+      if (clientGone) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        await handleLine(`${line}\n`);
+        if (clientGone) break;
+      }
+    }
+    if (!clientGone) {
+      buffer += decoder.decode();
+      if (buffer) await handleLine(buffer.endsWith('\n') ? buffer : `${buffer}\n`);
+      if (!sawDone) await writeChunk('data: [DONE]\n\n');
+    }
+  } catch (e) {
+    if (!clientGone) {
+      streamError = ac.signal.aborted ? 'stream_idle_timeout' : 'stream_interrupted';
+      log('warn', 'openai_upstream_stream_failed', {
+        req_id: reqId,
+        upstream_host: ALLOWED_UPSTREAM_HOST,
+        reason: streamError,
+        ms: Date.now() - started,
+      });
+      const errorChunk = openAIError(streamError === 'stream_idle_timeout' ? '模型响应超时' : '模型响应流中断', {
+        type: 'upstream_error',
+      });
+      await writeChunk(`data: ${JSON.stringify(errorChunk)}\n\n`);
+      if (!sawDone) await writeChunk('data: [DONE]\n\n');
+    }
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    try {
+      await reader.cancel();
+    } catch {
+      /* already closed */
+    }
+    if (!res.writableEnded && !res.destroyed) res.end();
+    recordUsage({
+      model: actualModel,
+      promptTokens: usage?.prompt_tokens,
+      completionTokens: usage?.completion_tokens,
+      error: Boolean(streamError) && !clientGone,
+    });
+    log('info', 'openai_chat_done', {
+      req_id: reqId,
+      upstream_host: ALLOWED_UPSTREAM_HOST,
+      status: streamError ? 'error' : 'ok',
+      client_gone: clientGone,
+      stream: true,
+      model: actualModel,
+      requested_model: requestedModel,
+      content_chars: contentChars,
+      reasoning_chars: reasoningChars,
+      tool_call_fragments: toolCallFragments,
+      prompt_tokens: usage?.prompt_tokens ?? null,
+      completion_tokens: usage?.completion_tokens ?? null,
+      finish_reason: finishReason,
+      ms: Date.now() - started,
+    });
+  }
 }
 
 function serveStatic(req, res, pathname) {
@@ -1233,6 +1729,23 @@ const server = http.createServer((req, res) => {
       else if (!res.writableEnded) res.end();
     });
     return;
+  }
+
+  if (pathname === '/v1/models') {
+    return handleOpenAIModels(req, res);
+  }
+
+  if (pathname === '/v1/chat/completions') {
+    handleOpenAIChat(req, res).catch((e) => {
+      log('error', 'openai_handler_crash', { err: String(e).slice(0, 200) });
+      if (!res.headersSent) sendOpenAIError(res, 500, '服务内部错误', { type: 'server_error' });
+      else if (!res.writableEnded) res.end();
+    });
+    return;
+  }
+
+  if (pathname === '/api/usage') {
+    return handleUsage(req, res);
   }
 
   if (req.method === 'GET' || req.method === 'HEAD') {

@@ -26,13 +26,13 @@ CNB 为每个认证组织提供免费 AI Credits，但官方模型端点 `https:
 
 | 路径 | 说明 |
 |---|---|
-| `webui/` | **WebUI 预览台**（零依赖 Node.js 22+ 实现）：零外链资源、实时/静态模型目录可切换、模型管理、流式对话、模型探测与状态监控 |
+| `webui/` | **WebUI 预览台 + OpenAI 兼容网关**（零依赖 Node.js 22+ 实现）：零外链资源、实时/静态模型目录可切换、模型管理、流式对话、模型探测、`/v1/models` 与 `/v1/chat/completions`、用量统计与状态监控 |
 | `.cnb.yml` | CNB 工作区启动配置，打开工作区自动拉起 WebUI 服务 |
 | `docs/intranet-test-plan.md` | **完整内网测试方案**：目标与范围、额度与配额、合规约束、环境隔离、用例、执行与回滚、监控审计、测试报告 |
 | `.codebuddy/skills/cnb-go/` | **AI Skill**：让 AI 快速理解项目原理、部署服务、在本地接入 CNB 模型做测试（含零依赖测试脚本 `scripts/cnb_client.py`） |
 | `LICENSE` | MIT 开源协议 |
 
-> 说明：Go 版核心网关尚未实现；当前可运行的是 WebUI 预览层（Node.js 内置模块），后续 Go 实现可直接复用 `webui/public/` 前端资源，接口契约见内网测试方案与 Skill 参考文档。
+> 说明：Go 版核心网关尚未实现；当前可运行的是 WebUI 预览层（Node.js 内置模块），已提供 OpenAI 兼容的 `/v1/models`、`/v1/chat/completions`（流式/非流式聚合）与 `/api/usage`，后续 Go 实现可直接复用 `webui/public/` 前端资源，接口契约见内网测试方案与 Skill 参考文档。
 
 ---
 
@@ -50,7 +50,23 @@ bash webui/stop.sh       # 停止服务
 
 启动脚本会输出预览地址：`https://<workspace-subdomain>-8080.cnb.run/`（由 CNB 工作区端口代理提供，不自建公网隧道）。日志与 PID 位于 `/workspace/.webui/`（已忽略）。
 
-### 2. 本地接入 CNB 模型做测试
+### 2. OpenAI 兼容接入
+
+启动后可将任意 OpenAI 兼容客户端的 Base URL 指向 `https://<workspace-subdomain>-8080.cnb.run/v1`（或本机 `http://127.0.0.1:8080/v1`）。若设置了 `WEBUI_KEY`，请求需携带 `Authorization: Bearer <WEBUI_KEY>`（同时兼容 `x-api-key` 与 `X-WebUI-Key`）。
+
+- `GET /v1/models`：返回 OpenAI `list`，附 `name/description/capabilities/context_length/max_output_tokens/credits/aliases/is_default` 扩展字段。
+- `POST /v1/chat/completions`：`stream: true` 时逐行清洗并透传 SSE；`stream` 缺省或 `false` 时自动强制上游流式并聚合为完整 `chat.completion`（保留 `content`、`reasoning_content`、`tool_calls`、`usage`、`finish_reason`）。
+- 仅允许当前目录中的模型 ID（支持 `aliases` 解析）；工具调用、多模态等请求字段原样转发上游。
+- 同一进程内鉴权失败超过阈值（默认 10 次/60 秒）返回 429 与 `Retry-After`；未设置 `WEBUI_KEY` 时接口免鉴权，公网预览请务必设置。
+
+```bash
+curl -sS http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer ${WEBUI_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"hy4.1-flash","messages":[{"role":"user","content":"只回复：OK"}],"stream":false,"max_tokens":256}'
+```
+
+### 3. 本地接入 CNB 模型做测试
 
 ```bash
 # 环境检查（仅显示 Token 是否存在，不打印明文）
@@ -80,6 +96,7 @@ curl -sS -N --max-time 30 -X POST \
 
 - **模型列表与管理**：展示模型名称、ID、提供方、描述、上下文/最大输出/计费/别名、能力标签、调用协议、探测状态、最近响应与上游实际路由模型；支持关键词搜索、能力/状态筛选、空状态与加载骨架屏。
 - **模型探测**：`POST /api/models/probe` 对每个模型发送一次最小请求（`max_tokens=16`，首 token 后立即中断），返回可用性、HTTP 状态、耗时与上游实际路由模型；支持全部探测、单模型探测与停止探测，带速率限制与额度提示。
+- **OpenAI 兼容 API**：`GET /v1/models`、`POST /v1/chat/completions`（流式清洗、非流式聚合、`tool_calls`/`reasoning_content`/`usage`）、Bearer/`x-api-key` 鉴权与失败限流、`GET /api/usage` 内存用量统计（按进程 boot 统计请求/错误/tokens/模型）。
 - **对话体验**：流式输出、思考过程折叠展示、Markdown/代码块、停止生成、重试/重新生成、多会话本地保存、参数配置抽屉。
 - **布局与适配**：左侧导航与历史对话搜索、顶部状态与模型切换、主内容区、右侧参数抽屉，兼容桌面端与移动端。
 - **内网与合规**：仅允许访问 `api.cnb.cool`；严格 CSP、无外链资源；服务端注入 Token，不下发浏览器、不写日志；结构化脱敏日志。
@@ -105,7 +122,9 @@ curl -sS -N --max-time 30 -X POST \
 | `CNB_REPO_SLUG` | 是 | 平台注入 | 仓库 `org/repo` |
 | `WEBUI_PORT` | 否 | `8080` | 监听端口 |
 | `WEBUI_HOST` | 否 | `0.0.0.0` | 监听地址（CNB 端口代理需要） |
-| `WEBUI_KEY` | 否 | 空 | 可选访问密钥，设置后聊天接口需携带 `X-WebUI-Key` |
+| `WEBUI_KEY` | 否 | 空 | 可选访问密钥；设置后 WebUI/探测需 `X-WebUI-Key`，OpenAI 接口接受 `Authorization: Bearer` 或 `x-api-key` |
+| `WEBUI_AUTH_FAIL_MAX` | 否 | `10` | 鉴权失败次数阈值（窗口内超出返回 429） |
+| `WEBUI_AUTH_FAIL_WINDOW_MS` | 否 | `60000` | 鉴权失败滑动窗口（毫秒，5000–3600000） |
 | `WEBUI_MODEL_SOURCE` | 否 | `hybrid` | 模型目录来源：`static` / `config` / `hybrid` |
 | `WEBUI_MODEL_CACHE_TTL_MS` | 否 | `300000` | 实时模型目录缓存与失败重试间隔（毫秒，30000–3600000） |
 | `WEBUI_MODELS` | 否 | `hy4std,hy4.1-flash,hy4.1-flash-paid,deepseek-v4.1-flash,glm-5.3-flash,glm-5.3-flashx,mimo-v2.6-pro` | 静态目录模型列表（`static`、回退或无自定义目录时生效） |
@@ -124,6 +143,7 @@ curl -sS -N --max-time 30 -X POST \
   - 部署参考：[`references/deployment.md`](./.codebuddy/skills/cnb-go/references/deployment.md)
   - 内网测试参考：[`references/intranet-testing.md`](./.codebuddy/skills/cnb-go/references/intranet-testing.md)
   - 零依赖测试脚本：[`scripts/cnb_client.py`](./.codebuddy/skills/cnb-go/scripts/cnb_client.py)
+- **零依赖服务端测试**：`webui/openai.test.mjs`、`webui/server.test.mjs`，运行 `node --test webui/openai.test.mjs webui/server.test.mjs`（不触发真实模型请求）
 
 ---
 

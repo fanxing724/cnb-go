@@ -199,9 +199,11 @@ CNB 工作区/测试流水线（隔离工作目录，专用 UID）
 | CFG-01 | 密钥缺失/错误 | 不提供 `CNB_TOKEN` 或提供错误值启动 | fail-fast 或 401，不打印明文 Token | 0 |
 | AUTH-01 | 鉴权 | 无 Authorization、错误 `PROXY_KEY`、格式错误 | 401/403，响应不回显密钥；比较采用常量时间 | 0 |
 | AUTH-02 | 请求体校验 | 非 JSON、`null`、数组、超大请求体 | 400/413 且连接正常关闭；不泄露内部异常栈 | 0 |
+| AUTH-03 | 鉴权失败限流 | 连续携带错误密钥（`Authorization: Bearer` / `x-api-key` / `X-WebUI-Key`）请求 | 窗口内超过阈值返回 429 与 `Retry-After`；正确密钥仍可访问，日志无明文密钥 | 0 |
 | HEALTH-01 | 健康检查 | `GET /healthz` | 200，包含版本与就绪状态；不探测外网 | 0 |
 | MODEL-01 | 模型列表 | `GET /v1/models` | `static` 模式返回配置白名单模型且不请求 `v3/config`；`hybrid`/`config` 模式实时目录校验 `code` 与 `models` 数组并正确映射字段，失败按模式回退或返回 502 | 0 |
 | MODEL-02 | 实时模型目录与回退 | Mock `v3/config` 成功/失败/超时；分别设置 `WEBUI_MODEL_SOURCE=hybrid`、`config`、`static`，并调用 `/api/models?refresh=1` | 成功时返回实时模型与元数据；`hybrid` 失败保留快照或回退静态目录；`config` 无快照返回 502；`static` 不发起该请求；日志无 Token | 0 |
+| MODEL-03 | OpenAI 兼容接口 | `GET /v1/models`（Bearer / `x-api-key` / 无密钥）、`POST /v1/chat/completions`（`stream:true`、`stream:false`、`tool_calls` 聚合、非法模型/角色） | 列表为 OpenAI `list` 且含目录元数据；流式清洗后以 `[DONE]` 结束；非流式完整聚合 `content`/`reasoning_content`/`tool_calls`/`usage`；未知模型 404 `model_not_found`、非法请求 400、鉴权失败 401/429 | 真实 ≤2 次 |
 | OAI-01 | OpenAI 非流式 | 本地 Mock + 真实端点各 1 次最小请求 | 200，结构符合 OpenAI schema，含 `usage`；内容非空 | 真实 1 次 |
 | OAI-02 | OpenAI 流式 | `stream=true` | SSE 分片有序、以 `[DONE]` 结束、末包含 usage；无重复/截断 | 真实 1 次 |
 | ANT-01 | Anthropic 非流式 | `/v1/messages` 最小请求（Mock + 真实） | 结构符合 Messages schema，`stop_reason` 正确 | 真实 1 次 |

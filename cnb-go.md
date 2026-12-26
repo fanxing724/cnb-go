@@ -44,8 +44,9 @@ description: 提供 cnb-go 项目（CNB 云原生工作区内网 AI 网关）的
 
 ### 2.4 当前仓库状态
 
-- 已完成：`docs/intranet-test-plan.md`（完整内网测试方案）、`webui/`（零依赖 Node 预览台，可按需忽略）、`.cnb.yml`（工作区启动配置）、`README.md`。
-- **尚未实现**：Go 版核心网关。不要把计划中的 `/v1/chat/completions`、`/v1/models` 等接口当作当前已存在；实现时按 `references/api-protocol.md` 与 `references/deployment.md` 推进。
+- 已完成：`docs/intranet-test-plan.md`（完整内网测试方案）、`webui/`（零依赖 Node 预览台与 OpenAI 兼容层，可按需忽略）、`.cnb.yml`（工作区启动配置）、`README.md`。
+- `webui/` 已提供：简化 SSE 接口 `/api/chat`、探测 `/api/models/probe`、实时/静态模型目录、OpenAI 兼容 `GET /v1/models` 与 `POST /v1/chat/completions`（流式清洗 + 非流式聚合 + `tool_calls`/`reasoning_content`/`usage`）、内存用量统计 `GET /api/usage`、鉴权失败滑动窗口限流。
+- **尚未实现**：Go 版核心网关。不要把计划中的 Go 服务当作当前已存在；后续实现按 `references/api-protocol.md` 与 `references/deployment.md` 推进，接口契约可参考 Node 预览层。
 - 当前环境工具：Node、Python 3.12、curl 可用；Go 未安装（如选用的 CNB 镜像自带 Go 再离线构建）。
 
 ## 3. 快速本地接入 CNB 模型测试
@@ -113,8 +114,9 @@ bash webui/stop.sh      # 停止
 ```
 
 - 预览地址：取 `CNB_VSCODE_PROXY_URI`，将 `{{port}}` 替换为 `WEBUI_PORT`（默认 8080），由 CNB 工作区端口代理提供。
+- OpenAI 兼容 Base URL：`${PREVIEW%/}/v1`，提供 `GET /v1/models`、`POST /v1/chat/completions`（`stream` 透传清洗 / 非流式聚合）、`GET /api/usage`；未设置 `WEBUI_KEY` 时免鉴权。
 - 日志/PID：`/workspace/.webui/`；`.cnb.yml` 已配置工作区启动时自动运行 `webui/start.sh`。
-- 可选环境变量：`WEBUI_KEY`（访问密钥）、`WEBUI_MODEL_SOURCE`（`hybrid` 默认 / `config` / `static` 严格合规）、`WEBUI_MODEL_CACHE_TTL_MS`、`WEBUI_MODELS`、`WEBUI_MODEL_CATALOG`、`WEBUI_MODEL`、`WEBUI_PORT`。默认模型 `hy4.1-flash`；实时目录失败时回退静态目录。
+- 可选环境变量：`WEBUI_KEY`（访问密钥；OpenAI 接口接受 `Authorization: Bearer` 或 `x-api-key`，WebUI 用 `X-WebUI-Key`）、`WEBUI_AUTH_FAIL_MAX`、`WEBUI_AUTH_FAIL_WINDOW_MS`、`WEBUI_MODEL_SOURCE`（`hybrid` 默认 / `config` / `static` 严格合规）、`WEBUI_MODEL_CACHE_TTL_MS`、`WEBUI_MODELS`、`WEBUI_MODEL_CATALOG`、`WEBUI_MODEL`、`WEBUI_PORT`。默认模型 `hy4.1-flash`；实时目录失败时回退静态目录。
 - 详细说明见 `references/deployment.md` 与仓库 `README.md`。
 
 ### 4.2 部署新服务（Go 网关 / 其他服务）的通用步骤
@@ -141,11 +143,13 @@ bash webui/stop.sh      # 停止
 - `references/deployment.md`：当前仓库状态、WebUI/未来 Go 网关部署模式、`.cnb.yml`、验证与回滚。
 - `references/intranet-testing.md`：红线、额度预算、最小测试用例、无外网六层验证摘要、报告要素。
 - 仓库文档：`README.md`、`docs/intranet-test-plan.md`。
+- 服务端零依赖测试：`webui/openai.test.mjs`、`webui/server.test.mjs`（`node --test webui/openai.test.mjs webui/server.test.mjs`，不触发真实模型请求）。
 
 ## 7. 按任务选择动作
 
 - “有哪些模型 / 探测模型是否可用” → 查看 WebUI `/api/models`（刷新用 `/api/models?refresh=1`），再用 `cnb_client.py probe` 或 WebUI `/api/models/probe` 验证可用性；报告请求 ID、实际模型、耗时与错误。
 - “本地调用 CNB 模型做测试” → 运行 `cnb_client.py chat`；需要原始协议参考时读 `references/api-protocol.md`。
+- “用 OpenAI 客户端接入预览服务” → Base URL 指向 `http://127.0.0.1:${WEBUI_PORT:-8080}/v1`（或端口代理地址加 `/v1`），设置 `WEBUI_KEY` 时带 `Authorization: Bearer`；支持 `/v1/models` 与 `/v1/chat/completions` 流式/非流式。
 - “部署预览/相关服务” → 已有服务用 `webui/start.sh`；新服务按 `references/deployment.md` 与 `.cnb.yml` 模式落地。
 - “实现 Go 网关 / 补测试” → 先读 `docs/intranet-test-plan.md` 与协议参考，再按计划实现接口与测试；不要声称未实现的接口已经存在。
 - “检查是否越权访问外网” → 按 `references/intranet-testing.md` 第 4 节与完整测试方案执行并保留证据。
@@ -325,7 +329,8 @@ bash webui/stop.sh      # 停止
 - 预览访问：浏览器访问输出地址，例如 `https://<subdomain>-8080.cnb.run/`（由 CNB 工作区端口代理提供；不得再自建公网隧道/中继）。
 - 可用环境变量：
   - `WEBUI_PORT`（默认 8080）、`WEBUI_HOST`（默认 `0.0.0.0`，端口代理需要）
-  - `WEBUI_KEY`（可选访问密钥；设置后请求需带 `X-WebUI-Key`）
+  - `WEBUI_KEY`（可选访问密钥；设置后 WebUI 用 `X-WebUI-Key`，OpenAI 接口接受 `Authorization: Bearer` / `x-api-key`）
+  - `WEBUI_AUTH_FAIL_MAX`（默认 10）、`WEBUI_AUTH_FAIL_WINDOW_MS`（默认 60000）
   - `WEBUI_MODEL_SOURCE`（`hybrid` 默认 / `config` / `static` 严格合规）、`WEBUI_MODEL_CACHE_TTL_MS`（默认 300000）
   - `WEBUI_MODELS` / `WEBUI_MODEL_CATALOG` / `WEBUI_MODEL` / `WEBUI_DEFAULT_MAX_TOKENS`
 - 安全边界：`webui/server.mjs` 仅访问 `https://api.cnb.cool`：聊天固定 `/<repo>/-/ai/chat/completions`；`hybrid`/`config` 目录源会读取同域 `/<repo>/-/ai-ide/v3/config`（需 CodeBuddy CLI UA，非官方内部接口），`static` 模式不访问；不引用外链资源，Token 仅在服务端注入，日志不记录 Token 与对话正文。
@@ -377,7 +382,8 @@ $:
 5. **协议面（待实现时）**
    - `/v1/chat/completions`：流式透传或非流式聚合（上游固定 `stream:true`）。
    - `/v1/messages`（Anthropic，可选）：Messages ↔ OpenAI 转换、流式事件机。
-   - `/v1/models`：严格静态模式返回配置目录或被动嗅探到的实际模型名；WebUI 的 `hybrid`/`config` 模式可通过 `/-/ai-ide/v3/config` 读取平台实时目录并映射元数据（可选、非官方接口）；`GET /api/models` 提供更丰富的元数据与探测状态，`?refresh=1` 强制刷新。
+   - `/v1/models`：当前 Node 预览层已实现（OpenAI list + 模型元数据/别名）；严格静态模式不访问 `v3/config`，`hybrid`/`config` 模式通过 `/-/ai-ide/v3/config` 读取实时目录（可选、非官方接口）；`GET /api/models` 提供更丰富的元数据与探测状态，`?refresh=1` 强制刷新。
+   - `/v1/chat/completions`：当前 Node 预览层已实现（强制上游流式；`stream:true` 清洗透传，非流式聚合 `content`/`reasoning_content`/`tool_calls`/`usage`，鉴权失败滑动窗口限流）；`GET /api/usage` 提供内存用量统计。Go 版实现仍待完成。
    - `/api/chat`：WebUI 使用的简化 SSE 接口（当前 Node 预览层已实现）。
 6. **日志与审计**
    - 单行结构化 JSON：请求 ID、路径、状态、耗时、模型、tokens、上游主机；默认不记录 prompt/回复正文与 Authorization。
@@ -395,6 +401,7 @@ curl -sf http://127.0.0.1:${PORT:-8080}/health
 
 # 3) 模型目录 / 探测（当前 WebUI 服务）
 curl -s http://127.0.0.1:${PORT:-8080}/api/models | head -c 500
+curl -s http://127.0.0.1:${PORT:-8080}/v1/models | head -c 300
 python3 .codebuddy/skills/cnb-go/scripts/cnb_client.py probe --models hy4.1-flash
 
 # 4) 最小对话测试
